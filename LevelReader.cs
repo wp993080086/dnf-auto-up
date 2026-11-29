@@ -1,0 +1,75 @@
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text.RegularExpressions;
+using Windows.Globalization;
+using Windows.Graphics.Imaging;
+using Windows.Media.Ocr;
+
+namespace DnfAutoUp;
+
+/// <summary>
+/// 用 Windows 自带 OCR 读取「等级区域」截图里的增幅等级。
+/// 语言包缺失或识别失败时返回 null，由引擎回退到成功/失败模板判断 + 内部估算。
+/// </summary>
+internal static class LevelReader
+{
+    private static OcrEngine? _engine;
+    private static bool _tried;
+
+    private static OcrEngine? Engine
+    {
+        get
+        {
+            if (_tried) return _engine;
+            _tried = true;
+            try
+            {
+                _engine = OcrEngine.TryCreateFromLanguage(new Language("zh-CN"))
+                          ?? OcrEngine.TryCreateFromUserProfileLanguages();
+            }
+            catch (Exception ex) { Logger.Error("OcrInit", ex); }
+            return _engine;
+        }
+    }
+
+    public static bool Available => Engine != null;
+
+    public static async Task<int?> ReadAsync(Bitmap region)
+    {
+        var engine = Engine;
+        if (engine == null) return null;
+        try
+        {
+            using var ms = new MemoryStream();
+            region.Save(ms, ImageFormat.Png);
+            ms.Position = 0;
+            var decoder = await BitmapDecoder.CreateAsync(ms.AsRandomAccessStream());
+            using var software = await decoder.GetSoftwareBitmapAsync();
+            var result = await engine.RecognizeAsync(software);
+            return Parse(result.Text);
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("OcrRead", ex);
+            return null;
+        }
+    }
+
+    /// <summary>从 OCR 文本里取一个合理的等级数字（+12 / 增幅12 / 12 → 12）。</summary>
+    internal static int? Parse(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var candidates = new List<int>();
+        foreach (Match m in Regex.Matches(text, @"\d+"))
+        {
+            if (int.TryParse(m.Value, out int v) && v is >= 0 and <= Limits.LevelMax)
+                candidates.Add(v);
+        }
+        if (candidates.Count == 0) return null;
+        // 带 + 号的数字优先，否则取最后一个（游戏里等级一般在文字末尾）
+        foreach (Match m in Regex.Matches(text, @"\+\s*(\d{1,2})"))
+            if (int.TryParse(m.Groups[1].Value, out int v) && v is >= 0 and <= Limits.LevelMax)
+                return v;
+        return candidates[^1];
+    }
+}

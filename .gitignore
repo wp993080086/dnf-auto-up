@@ -1,0 +1,10 @@
+bin/
+obj/
+publish/
+*.user
+*.suo
+.vs/
+templates/
+config.json
+error.log
+.workbuddy/

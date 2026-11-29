@@ -1,0 +1,38 @@
+namespace DnfAutoUp;
+
+/// <summary>数据目录：默认 EXE 同目录；无写权限时回退到 %APPDATA%\DnfAutoUp。</summary>
+internal static class AppPaths
+{
+    private static readonly string Fallback = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DnfAutoUp");
+
+    private static string? _dir;
+
+    public static string DataDir
+    {
+        get
+        {
+            if (_dir != null) return _dir;
+            string exeDir = AppContext.BaseDirectory;
+            _dir = CanWrite(exeDir) ? exeDir : Fallback;
+            Directory.CreateDirectory(_dir);
+            return _dir;
+        }
+    }
+
+    public static string ConfigPath => Path.Combine(DataDir, "config.json");
+    public static string LogPath => Path.Combine(DataDir, "error.log");
+    public static string TemplateDir => Path.Combine(DataDir, "templates");
+
+    private static bool CanWrite(string dir)
+    {
+        try
+        {
+            string probe = Path.Combine(dir, ".write_probe_" + Guid.NewGuid().ToString("N"));
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return true;
+        }
+        catch { return false; }
+    }
+}
