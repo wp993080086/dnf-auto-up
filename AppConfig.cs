@@ -43,9 +43,26 @@ internal static class Limits
 
     public const int ResetTimeoutMin = 1000;
     public const int ResetTimeoutMax = 30000;
+
+    public const int EquipmentMin = 1;
+    public const int EquipmentMax = 20;
+    public const int EquipmentDefault = 1;
+
+    public const int CouponThresholdMin = 0;
+    public const int CouponThresholdMax = LevelMax;
+    public const int CouponThresholdDefault = 11;
+
+    public const int MissStreakMin = 1;
+    public const int MissStreakMax = 10;
+    public const int MissStreakDefault = 3;
+
+    /// <summary>灰图标判定：候选亮度低于模板此比例，或彩度低于此比例，视为不可选。</summary>
+    public const double GrayBrightRatio = 0.78;
+    public const double GraySaturationRatio = 0.55;
+    public const double GrayMinSaturation = 12;
 }
 
-/// <summary>需要采集的屏幕模板。只有增幅按钮是运行必需，其余按需采集。</summary>
+/// <summary>需要采集的屏幕模板。状态机必需项见 Required。</summary>
 internal static class TemplateKeys
 {
     public const string Amplify = "amplify";
@@ -59,18 +76,16 @@ internal static class TemplateKeys
     public static readonly (string Key, string Name, string Hint)[] All =
     {
         (Amplify,        "增幅按钮",     "增幅器界面上的增幅（Space）按钮（必需）"),
-        (AmplifyConfirm, "增幅确认",     "只框二次确认弹窗的「确定」按钮，勿框到「取消」（必需）"),
-        (Level,          "等级区域",     "只框住显示增幅等级的数字，如 +12（用于 OCR 读级）"),
-        (Success,        "成功提示",     "增幅成功的公告提醒（右上角系统消息栏）"),
-        (Equip,          "装备图标",     "重置用：背包 / 增幅窗口里的装备图标（单件，全屏找）"),
-        (SelectEquip,    "选择装备按钮", "新一轮增幅使用，增幅器界面上的选择装备按钮"),
-        (ResetConfirm,   "增幅券完成确认", "增幅券使用完成后的确认弹窗（只框确认按钮）")
+        (AmplifyConfirm, "增幅确认",     "点增幅后的二次确认「确定」，也是券流程前两次「确定」（必需）"),
+        (SelectEquip,    "选择装备按钮", "按 5 后增幅界面上的「选择装备」按钮（必需）"),
+        (Equip,          "装备图标",     "装备栏里单件装备的图标，用于从左到右找全部装备（必需）"),
+        (ResetConfirm,   "增幅券完成确认", "券流程第三个「确认」弹窗，只框确认按钮（必需）"),
+        (Level,          "等级区域",     "只框住显示增幅等级的数字，如 +12；OCR 读级判断分支用"),
+        (Success,        "成功提示",     "增幅成功的公告提醒（右上角系统消息栏），OCR 读不到时兜底")
     };
 
-    public static readonly string[] Required = { Amplify, AmplifyConfirm };
-
-    /// <summary>重置到 +12 需要的模板；缺这些时降到 10 以下不会自动重置。</summary>
-    public static readonly string[] ResetRequired = { Equip, SelectEquip, ResetConfirm };
+    public static readonly string[] Required =
+        { Amplify, AmplifyConfirm, SelectEquip, Equip, ResetConfirm };
 
     public static string PathOf(string key) => Path.Combine(AppPaths.TemplateDir, key + ".png");
 
@@ -130,13 +145,22 @@ internal class AppConfig
     /// <summary>无法读取实际等级时，一次失败按掉几级估算（DNF 失败随机掉级，这里取保守值）。</summary>
     public int FailDropEstimate { get; set; } = 1;
 
-    /// <summary>最多尝试多少轮，防止界面识别不到时无限空跑。</summary>
+    /// <summary>装备总数，从左到右依次处理。</summary>
+    public int EquipmentCount { get; set; } = Limits.EquipmentDefault;
+
+    /// <summary>等级低于此值时先用 +12 券，达到此值及以上走增幅器。</summary>
+    public int CouponThresholdLevel { get; set; } = Limits.CouponThresholdDefault;
+
+    /// <summary>同一动作连续无法命中多少次后停止。</summary>
+    public int MaxMissStreak { get; set; } = Limits.MissStreakDefault;
+
+    /// <summary>旧字段，保留兼容旧配置；新流程不再参与判断。</summary>
     public int MaxAttempts { get; set; } = 500;
 
-    /// <summary>结果等级 ≤ 此值时执行「重置到 +12」流程；设为 0 关闭重置。</summary>
+    /// <summary>旧字段，保留兼容旧配置；新流程不再参与判断。</summary>
     public int ResetAtLevel { get; set; } = 10;
 
-    /// <summary>重置后装备达到的等级。</summary>
+    /// <summary>旧字段，保留兼容旧配置；新流程不再参与判断。</summary>
     public int ResetTargetLevel { get; set; } = 12;
 
     /// <summary>+12 增幅券的数字快捷栏键（主键盘 0~9）。</summary>
@@ -218,6 +242,10 @@ internal static class ConfigManager
         cfg.ResetTimeoutMs = Clamp(cfg.ResetTimeoutMs, Limits.ResetTimeoutMin, Limits.ResetTimeoutMax, 5000);
         cfg.FailDropEstimate = Clamp(cfg.FailDropEstimate, 1, 10, 1);
         cfg.MaxAttempts = Clamp(cfg.MaxAttempts, Limits.MaxAttemptsMin, Limits.MaxAttemptsMax, 500);
+        cfg.EquipmentCount = Clamp(cfg.EquipmentCount, Limits.EquipmentMin, Limits.EquipmentMax, Limits.EquipmentDefault);
+        cfg.CouponThresholdLevel = Clamp(cfg.CouponThresholdLevel,
+            Limits.CouponThresholdMin, Limits.CouponThresholdMax, Limits.CouponThresholdDefault);
+        cfg.MaxMissStreak = Clamp(cfg.MaxMissStreak, Limits.MissStreakMin, Limits.MissStreakMax, Limits.MissStreakDefault);
         if (cfg.LevelW < 8 || cfg.LevelH < 8 || cfg.LevelW > 2000 || cfg.LevelH > 2000)
         {
             cfg.LevelX = cfg.LevelY = cfg.LevelW = cfg.LevelH = 0;

@@ -57,6 +57,30 @@ internal static class ImageUtil
         finally { bmp.UnlockBits(data); }
     }
 
+    /// <summary>区域的平均亮度与平均彩度（0~255）。彩度 = max(R,G,B)-min(R,G,B)，灰图标彩度趋近 0。</summary>
+    public static (double Bright, double Saturation) RegionStats(Bitmap bmp, Rectangle rect)
+    {
+        int x0 = Math.Clamp(rect.X, 0, bmp.Width - 1);
+        int y0 = Math.Clamp(rect.Y, 0, bmp.Height - 1);
+        int x1 = Math.Clamp(rect.Right, x0 + 1, bmp.Width);
+        int y1 = Math.Clamp(rect.Bottom, y0 + 1, bmp.Height);
+        long bright = 0, sat = 0;
+        int count = 0;
+        for (int y = y0; y < y1; y++)
+        {
+            for (int x = x0; x < x1; x++)
+            {
+                var c = bmp.GetPixel(x, y);
+                int mx = Math.Max(c.R, Math.Max(c.G, c.B));
+                int mn = Math.Min(c.R, Math.Min(c.G, c.B));
+                bright += (c.R * 77 + c.G * 150 + c.B * 29) >> 8;
+                sat += mx - mn;
+                count++;
+            }
+        }
+        return count == 0 ? (0, 0) : ((double)bright / count, (double)sat / count);
+    }
+
     /// <summary>均值降采样：对目标几像素的偏移不敏感，scale=1 时直接返回原图。</summary>
     public static GrayImage Downsample(GrayImage src, int scale)
     {
@@ -141,6 +165,93 @@ internal static class TemplateMatcher
 
         LastBestScore = bestScore;
         return best;
+    }
+
+    /// <summary>
+    /// 找出模板在屏幕上的所有匹配（NMS 去重），按 X 升序、同列按 Y 升序返回。
+    /// 用于从左到右定位多件装备；单通道灰度 NCC + 颜色佐证，避免把同一图标重复算作多件。
+    /// </summary>
+    public static List<MatchResult> FindAll(Bitmap screen, Bitmap template, double threshold, double suppression = 0.8)
+    {
+        var result = new List<MatchResult>();
+        if (screen.Width <= 0 || screen.Height <= 0 || template.Width < 4 || template.Height < 4)
+            return result;
+        if (template.Width > screen.Width || template.Height > screen.Height)
+            return result;
+
+        var sg = ImageUtil.Gray(screen);
+        var tg = ImageUtil.Gray(template);
+        int scale = Math.Clamp(Math.Min(tg.W, tg.H) / 8, 1, 4);
+        var ss = ImageUtil.Downsample(sg, scale);
+        var ts = ImageUtil.Downsample(tg, scale);
+        if (ts.W < 2 || ts.H < 2 || ss.W < ts.W || ss.H < ts.H) return result;
+
+        var (sSum, sSq) = Integral(ss);
+        var tStats = Stats(ts);
+        double coarseThreshold = Math.Max(0.55, threshold - 0.08);
+
+        var candidates = new List<MatchResult>();
+        int maxX = ss.W - ts.W, maxY = ss.H - ts.H;
+        for (int y = 0; y <= maxY; y++)
+        {
+            for (int x = 0; x <= maxX; x++)
+            {
+                double score = ScoreAt(ss, ts, sSum, sSq, x, y, tStats);
+                if (score >= coarseThreshold)
+                    candidates.Add(new MatchResult(score,
+                        new Point(x * scale + tg.W / 2, y * scale + tg.H / 2)));
+            }
+        }
+
+        // 高分优先，NMS 抑制同一图标上的重叠候选
+        candidates.Sort((a, b) => b.Score.CompareTo(a.Score));
+        int suppressX = Math.Max(4, (int)(tg.W * suppression));
+        int suppressY = Math.Max(4, (int)(tg.H * suppression));
+        var picked = new List<MatchResult>();
+        foreach (var c in candidates)
+        {
+            bool overlapped = picked.Any(p =>
+                Math.Abs(p.Center.X - c.Center.X) < suppressX &&
+                Math.Abs(p.Center.Y - c.Center.Y) < suppressY);
+            if (!overlapped) picked.Add(c);
+        }
+
+        // 原图精修：在每个候选附近的小邻域里找最高分
+        var (fSum, fSq) = Integral(sg);
+        var fullStats = Stats(tg);
+        int pad = scale * 3;
+        double bestAll = -1;
+        foreach (var c in picked)
+        {
+            int fx = Math.Clamp(c.Center.X - tg.W / 2 - pad, 0, Math.Max(0, sg.W - tg.W));
+            int fy = Math.Clamp(c.Center.Y - tg.H / 2 - pad, 0, Math.Max(0, sg.H - tg.H));
+            int xEnd = Math.Min(sg.W - tg.W, c.Center.X - tg.W / 2 + pad + scale);
+            int yEnd = Math.Min(sg.H - tg.H, c.Center.Y - tg.H / 2 + pad + scale);
+
+            double fullBest = -2;
+            int bx = fx, by = fy;
+            for (int y = fy; y <= yEnd; y++)
+            {
+                for (int x = fx; x <= xEnd; x++)
+                {
+                    double score = ScoreAt(sg, tg, fSum, fSq, x, y, fullStats);
+                    if (score > fullBest) { fullBest = score; bx = x; by = y; }
+                }
+            }
+            if (fullBest > bestAll) bestAll = fullBest;
+            if (fullBest < threshold) continue;
+
+            var center = new Point(bx + tg.W / 2, by + tg.H / 2);
+            bool consent = ColorConsent(screen, template, bx, by, threshold * 0.8);
+            if (!consent) continue;
+            result.Add(new MatchResult(fullBest, center));
+        }
+
+        LastBestScore = bestAll;
+        return result
+            .OrderBy(r => r.Center.X)
+            .ThenBy(r => r.Center.Y)
+            .ToList();
     }
 
     /// <summary>在指定左上角，检查 RGB 中至少几个通道的 NCC 达到 minScore。</summary>

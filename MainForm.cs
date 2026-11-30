@@ -12,7 +12,7 @@ public partial class MainForm : Form
     private StatusOverlay? _overlay;
     private Bitmap? _background;
 
-    private AntNumber numTarget = null!, numStart = null!;
+    private AntNumber numTarget = null!, numStart = null!, numEquip = null!;
     private AntButton btnStart = null!, btnStop = null!;
     private AntSelect cboStartHotkey = null!, cboStopHotkey = null!;
     private Label lblState = null!, lblStatus = null!, lblDetail = null!;
@@ -38,6 +38,7 @@ public partial class MainForm : Form
 
         numTarget.ValueChanged += (_, _) => { if (!_loading) SaveConfig(); };
         numStart.ValueChanged += (_, _) => { if (!_loading) SaveConfig(); };
+        numEquip.ValueChanged += (_, _) => { if (!_loading) SaveConfig(); };
         cboStartHotkey.SelectedIndexChanged += (_, _) => HotkeyChanged("start");
         cboStopHotkey.SelectedIndexChanged += (_, _) => HotkeyChanged("stop");
 
@@ -74,13 +75,14 @@ public partial class MainForm : Form
     {
         numTarget.SetValue(_config.TargetLevel);
         numStart.SetValue(_config.StartLevel);
+        numEquip.SetValue(_config.EquipmentCount);
         SelectHotkey(cboStartHotkey, _config.StartHotkey);
         SelectHotkey(cboStopHotkey, _config.StopHotkey);
         UpdateTemplateStatus();
         UpdateHotkeyAvailability();
         RefreshRunUi(false);
-        UpdateStatus("请采集「增幅按钮 / 增幅确认」；另备「等级区域」用于读级判断成败。",
-            "点增幅 → 点确定 → 等结果；掉到 +10 及以下自动重置到 +12 再继续。");
+        UpdateStatus("请采集 5 个必需模板，并框选「等级区域」用于读级。",
+            "低于 +11 用券，达到目标换下一件；同一动作连续 3 次未命中会停止。");
     }
 
     private static void SelectHotkey(AntSelect sel, string key)
@@ -94,6 +96,7 @@ public partial class MainForm : Form
         if (_loading) return;
         _config.TargetLevel = numTarget.Value;
         _config.StartLevel = numStart.Value;
+        _config.EquipmentCount = numEquip.Value;
         _config.StartHotkey = cboStartHotkey.Text;
         _config.StopHotkey = cboStopHotkey.Text;
         _pendingSave = _config.Clone();
@@ -172,23 +175,19 @@ public partial class MainForm : Form
             return;
         }
 
-        // 结果判断靠 OCR 读级（变大成功 / 变小失败），右上角成功公告仅在读不到时兜底
+        // 状态机靠 OCR 读级判断分支（低于阈值用券 / 达标换件），等级区域是必需项
         bool canReadLevel = _config.UseOcr && _config.LevelW >= 8 && LevelReader.Available;
-        if (!canReadLevel && !TemplateKeys.Exists(TemplateKeys.Success))
+        if (!canReadLevel)
         {
-            const string tip = "请采集「等级区域」用于 OCR 读级（推荐），或采集「成功提示」作为兜底；否则无法判断增幅结果。";
-            UpdateStatus(tip);
-            MessageBox.Show(tip, "无法判断结果", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            const string levelTip = "请采集「等级区域」并确保 Windows OCR 可用；状态机必须读取当前等级才能判断用券 / 增幅 / 换件。";
+            UpdateStatus(levelTip);
+            MessageBox.Show(levelTip, "无法读取等级", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        // 重置模板缺失时提示（不阻止启动：可能等级不会掉到阈值以下）
-        var missingReset = TemplateKeys.ResetRequired.Where(k => !TemplateKeys.Exists(k)).ToList();
-        string resetTip = missingReset.Count > 0
-            ? $" 注意：未采集「{string.Join("、", missingReset.Select(TemplateKeys.NameOf))}」，掉到 +{_config.ResetAtLevel} 及以下时无法自动重置。"
-            : "";
-
-        UpdateStatus("运行中，正在识别屏幕…" + resetTip);
+        int couponAt = _config.CouponThresholdLevel;
+        string runDetail = $"低于 +{couponAt} 自动用券，达到 +{_config.TargetLevel} 换下一件，共 {_config.EquipmentCount} 件。";
+        UpdateStatus("运行中，正在识别屏幕…", runDetail);
         _engine.Start(_config);
         RefreshRunUi(true);
         ShowOverlay($"自动增幅 · 目标 +{_config.TargetLevel}", true);
@@ -215,12 +214,12 @@ public partial class MainForm : Form
         });
     }
 
-    private void Engine_Progress(int attempt, string result, int level)
+    private void Engine_Progress(int index, int total, string result, int level)
     {
         BeginInvokeUi(() =>
         {
-            lblDetail.Text = $"第 {attempt} 轮 · {result} · 当前 +{level} / 目标 +{_config.TargetLevel}";
-            _overlay?.UpdateText($"自动增幅 · 第 {attempt} 轮 · +{level}", true);
+            lblDetail.Text = $"第 {index}/{total} 件 · {result} · 当前 +{level} / 目标 +{_config.TargetLevel}";
+            _overlay?.UpdateText($"自动增幅 · 第 {index}/{total} 件 · +{level}", true);
         });
     }
 
@@ -247,7 +246,7 @@ public partial class MainForm : Form
         btnStop.Danger = running;
         btnStart.Text = $"开始 · {_config.StartHotkey}";
         btnStop.Text = $"停止 · {_config.StopHotkey}";
-        numTarget.Enabled = numStart.Enabled = !running;
+        numTarget.Enabled = numStart.Enabled = numEquip.Enabled = !running;
         cboStartHotkey.Enabled = cboStopHotkey.Enabled = !running;
         foreach (var row in _templateRows.Values) row.Collect.Enabled = row.Clear.Enabled = !running;
         _tray.Text = running ? "DNF 自动增幅（运行中）" : "DNF 自动增幅";

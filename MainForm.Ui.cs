@@ -57,7 +57,7 @@ public partial class MainForm : Form
         Controls.Add(header);
 
         // ---------- 任务设置 ----------
-        var task = Section(50, 92, "任务设置", "目标等级 10~30；起始等级是参考值，开始时会按屏幕读数校正");
+        var task = Section(50, 92, "任务设置", "目标等级 10~30；起始等级是参考值，运行时按屏幕读数校正");
         Controls.Add(task);
         task.Controls.Add(MakeLabel("目标等级", 20, 44));
         numTarget = new AntNumber { Location = new Point(92, 40), Size = new Size(84, 30), Min = Limits.TargetMin, Max = Limits.TargetMax };
@@ -70,6 +70,12 @@ public partial class MainForm : Form
         numStart.SetValue(Limits.LevelDefault);
         task.Controls.Add(numStart);
         task.Controls.Add(MakeLabel("级", 400, 44));
+
+        task.Controls.Add(MakeLabel("装备数量", 456, 44));
+        numEquip = new AntNumber { Location = new Point(528, 40), Size = new Size(84, 30), Min = Limits.EquipmentMin, Max = Limits.EquipmentMax };
+        numEquip.SetValue(Limits.EquipmentDefault);
+        task.Controls.Add(numEquip);
+        task.Controls.Add(MakeLabel("件", 620, 44));
 
         // ---------- 识别模板 ----------
         var tpl = Section(142, 204, "识别模板", "增幅按钮 / 增幅确认必需；掉级重置时需采集装备 / 选择装备 / 增幅券完成确认");
