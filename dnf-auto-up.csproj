@@ -9,6 +9,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>dnf-auto-up</AssemblyName>
     <RootNamespace>DnfAutoUp</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <InvariantGlobalization>true</InvariantGlobalization>
