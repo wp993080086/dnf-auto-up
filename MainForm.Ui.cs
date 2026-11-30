@@ -79,13 +79,19 @@ public partial class MainForm : Form
         {
             var (key, name, hint) = TemplateKeys.All[i];
             int y = 40 + i * 26;
-            tpl.Controls.Add(MakeLabel(name, 20, y, AntStyle.TextPri, bold: true));
+
+            var help = new HelpBadge { Location = new Point(20, y + 1) };
+            tip.SetToolTip(help, "查看采集示例图");
+            help.Click += (_, _) => ShowHelpImage(key, name);
+            tpl.Controls.Add(help);
+
+            tpl.Controls.Add(MakeLabel(name, 42, y, AntStyle.TextPri, bold: true));
 
             var status = new Label
             {
                 Text = "未采集",
-                Location = new Point(96, y),
-                Size = new Size(72, 22),
+                Location = new Point(136, y),
+                Size = new Size(66, 22),
                 Font = FontNormal,
                 ForeColor = AntStyle.TextDisabled,
                 BackColor = Color.Transparent
@@ -95,7 +101,7 @@ public partial class MainForm : Form
             var collect = new AntButton
             {
                 Text = "采集",
-                Location = new Point(174, y - 3),
+                Location = new Point(210, y - 3),
                 Size = new Size(60, 22),
                 Font = FontSmall
             };
@@ -103,7 +109,7 @@ public partial class MainForm : Form
             {
                 Kind = AntButton.AntKind.Text,
                 Text = "清除",
-                Location = new Point(242, y - 3),
+                Location = new Point(278, y - 3),
                 Size = new Size(50, 22),
                 Font = FontSmall
             };
@@ -113,8 +119,8 @@ public partial class MainForm : Form
             var hintLabel = new Label
             {
                 Text = hint,
-                Location = new Point(306, y),
-                Size = new Size(314, 22),
+                Location = new Point(334, y),
+                Size = new Size(286, 22),
                 Font = FontSmall,
                 ForeColor = AntStyle.TextTertiary,
                 BackColor = Color.Transparent

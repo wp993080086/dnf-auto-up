@@ -24,6 +24,9 @@ internal static class AppPaths
     public static string LogPath => Path.Combine(DataDir, "error.log");
     public static string TemplateDir => Path.Combine(DataDir, "templates");
 
+    /// <summary>采集示例图目录：每项一张，文件名 = 模板 key.png（如 amplify.png）。</summary>
+    public static string HelpImageDir => Path.Combine(DataDir, "help-images");
+
     private static bool CanWrite(string dir)
     {
         try

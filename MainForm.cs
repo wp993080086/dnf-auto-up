@@ -422,6 +422,15 @@ public partial class MainForm : Form
         base.OnFormClosing(e);
     }
 
+    /// <summary>点采集项前的 ?，预览该项的示例图（图片放在 help-images 目录，文件名 = 模板 key.png）。</summary>
+    private void ShowHelpImage(string key, string displayName)
+    {
+        string dir = AppPaths.HelpImageDir;
+        Directory.CreateDirectory(dir);
+        using var form = new ImagePreviewForm(key, displayName, dir);
+        form.ShowDialog(this);
+    }
+
     /// <summary>点输入框以外的任何地方，都把焦点收走，避免蓝框一直亮着。</summary>
     private void BindFocusRelease(Control root)
     {

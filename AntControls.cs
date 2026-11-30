@@ -145,6 +145,47 @@ internal sealed class AntButton : Control
     }
 }
 
+/// <summary>采集项标题前的「?」帮助标记：点击弹出对应示例图预览。</summary>
+internal sealed class HelpBadge : Control
+{
+    private bool _hover;
+    private bool _pressed;
+
+    public HelpBadge()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Cursor = Cursors.Hand;
+        TabStop = false;
+        Size = new Size(16, 16);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover = false; _pressed = false; Invalidate(); }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); }
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _pressed = false; Invalidate(); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Color color = _pressed ? AntStyle.PrimaryHover : _hover ? AntStyle.Primary : AntStyle.TextDisabled;
+        using var brush = new SolidBrush(color);
+        var r = new Rectangle(0, 0, Width - 1, Height - 1);
+        g.FillEllipse(brush, r);
+
+        // 字体来自共享缓存，不能 Dispose，否则后续控件绘制会失败
+        var font = AntStyle.GetFont(9f, FontStyle.Bold);
+        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString("?", font, Brushes.White, new RectangleF(0, 0, Width, Height), sf);
+    }
+}
+
 /// <summary>AntD 复选框：16px 圆角方框，选中蓝底白勾。</summary>
 internal sealed class AntCheckBox : Control
 {
