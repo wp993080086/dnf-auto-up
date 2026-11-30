@@ -1,6 +1,6 @@
 namespace DnfAutoUp;
 
-/// <summary>采集示例图预览：只读展示，图片不存在时给出配置提示。</summary>
+/// <summary>采集示例图预览：只读展示，图片不存在时留空。</summary>
 internal sealed class ImagePreviewForm : Form
 {
     private const int WinW = 588;
@@ -11,8 +11,6 @@ internal sealed class ImagePreviewForm : Form
     private readonly string _title;
 
     private PictureBox? _picture;
-    private Label? _message;
-    private Label? _fileNameLabel;
 #if DEBUG
     private Button? _openDir;
 #endif
@@ -60,26 +58,6 @@ internal sealed class ImagePreviewForm : Form
         };
         Controls.Add(_picture);
 
-        _message = new Label
-        {
-            Location = new Point(14, 408),
-            Size = new Size(560, 18),
-            Font = Font,
-            ForeColor = AntStyle.TextTertiary,
-            BackColor = Color.Transparent
-        };
-        Controls.Add(_message);
-
-        _fileNameLabel = new Label
-        {
-            Location = new Point(14, 430),
-            Size = new Size(560, 18),
-            Font = AntStyle.GetFont(9f, FontStyle.Bold),
-            ForeColor = AntStyle.Primary,
-            BackColor = Color.Transparent
-        };
-        Controls.Add(_fileNameLabel);
-
 #if DEBUG
         _openDir = new Button
         {
@@ -120,7 +98,7 @@ internal sealed class ImagePreviewForm : Form
         string path = Path.Combine(_dir, _fileName);
         if (!File.Exists(path))
         {
-            ShowMissing("未找到示例图，请按下面的文件名把图片放进 help-images 目录：");
+            MarkMissing();
             return;
         }
 
@@ -129,23 +107,19 @@ internal sealed class ImagePreviewForm : Form
             // 用副本加载，避免锁定文件导致用户无法替换图片；流需与 Image 同生命周期
             _imageStream = new MemoryStream(File.ReadAllBytes(path));
             _picture!.Image = Image.FromStream(_imageStream);
-            _message!.Text = "替换图片后，重新点「?」即可刷新。";
-            _fileNameLabel!.Text = _fileName;
 #if DEBUG
             _openDir!.Visible = false;
 #endif
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            ShowMissing("图片读取失败，请换一张图片重试：" + ex.Message);
+            MarkMissing();
         }
     }
 
-    private void ShowMissing(string message)
+    private void MarkMissing()
     {
         _picture!.Visible = false;
-        _message!.Text = message;
-        _fileNameLabel!.Text = _fileName;
 #if DEBUG
         _openDir!.Visible = true;
 #endif
