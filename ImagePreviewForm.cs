@@ -13,7 +13,9 @@ internal sealed class ImagePreviewForm : Form
     private PictureBox? _picture;
     private Label? _message;
     private Label? _fileNameLabel;
+#if DEBUG
     private Button? _openDir;
+#endif
     private MemoryStream? _imageStream;
 
     public ImagePreviewForm(string key, string displayName, string dir)
@@ -78,6 +80,7 @@ internal sealed class ImagePreviewForm : Form
         };
         Controls.Add(_fileNameLabel);
 
+#if DEBUG
         _openDir = new Button
         {
             Text = "打开图片目录",
@@ -93,6 +96,7 @@ internal sealed class ImagePreviewForm : Form
         Controls.Add(_openDir);
         var dirTip = new ToolTip();
         dirTip.SetToolTip(_openDir, _dir);
+#endif
 
         var close = new Button
         {
@@ -127,7 +131,9 @@ internal sealed class ImagePreviewForm : Form
             _picture!.Image = Image.FromStream(_imageStream);
             _message!.Text = "替换图片后，重新点「?」即可刷新。";
             _fileNameLabel!.Text = _fileName;
+#if DEBUG
             _openDir!.Visible = false;
+#endif
         }
         catch (Exception ex)
         {
@@ -140,9 +146,12 @@ internal sealed class ImagePreviewForm : Form
         _picture!.Visible = false;
         _message!.Text = message;
         _fileNameLabel!.Text = _fileName;
+#if DEBUG
         _openDir!.Visible = true;
+#endif
     }
 
+#if DEBUG
     private void OpenFolder()
     {
         try
@@ -160,6 +169,7 @@ internal sealed class ImagePreviewForm : Form
             MessageBox.Show(this, "无法打开目录：" + ex.Message, _title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
+#endif
 
     protected override void Dispose(bool disposing)
     {
