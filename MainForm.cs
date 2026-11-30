@@ -12,7 +12,7 @@ public partial class MainForm : Form
     private StatusOverlay? _overlay;
     private Bitmap? _background;
 
-    private AntNumber numTarget = null!, numStart = null!, numEquip = null!;
+    private AntNumber numTarget = null!, numEquip = null!;
     private AntButton btnStart = null!, btnStop = null!;
     private AntSelect cboStartHotkey = null!, cboStopHotkey = null!;
     private Label lblState = null!, lblStatus = null!, lblDetail = null!;
@@ -21,11 +21,14 @@ public partial class MainForm : Form
     private bool _exiting;
     private bool _syncingHotkey;
     private AppConfig? _pendingSave;
+    private readonly Control _focusSink = new FocusSink();
 
     public MainForm()
     {
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
         BuildUi();
+        Controls.Add(_focusSink);
+        BindFocusRelease(this);
 
         _saveTimer = new System.Windows.Forms.Timer { Interval = 400 };
         _saveTimer.Tick += (_, _) => FlushConfig();
@@ -37,7 +40,6 @@ public partial class MainForm : Form
         _tray = BuildTray();
 
         numTarget.ValueChanged += (_, _) => { if (!_loading) SaveConfig(); };
-        numStart.ValueChanged += (_, _) => { if (!_loading) SaveConfig(); };
         numEquip.ValueChanged += (_, _) => { if (!_loading) SaveConfig(); };
         cboStartHotkey.SelectedIndexChanged += (_, _) => HotkeyChanged("start");
         cboStopHotkey.SelectedIndexChanged += (_, _) => HotkeyChanged("stop");
@@ -55,7 +57,11 @@ public partial class MainForm : Form
         LoadConfigToUi();
         _loading = false;
 
-        Shown += (_, _) => RegisterHotkeys();
+        Shown += (_, _) =>
+        {
+            RegisterHotkeys();
+            _focusSink.Focus();
+        };
         FormClosed += (_, _) =>
         {
             FlushConfig();
@@ -74,15 +80,14 @@ public partial class MainForm : Form
     private void LoadConfigToUi()
     {
         numTarget.SetValue(_config.TargetLevel);
-        numStart.SetValue(_config.StartLevel);
         numEquip.SetValue(_config.EquipmentCount);
         SelectHotkey(cboStartHotkey, _config.StartHotkey);
         SelectHotkey(cboStopHotkey, _config.StopHotkey);
         UpdateTemplateStatus();
         UpdateHotkeyAvailability();
         RefreshRunUi(false);
-        UpdateStatus("请采集 5 个必需模板，并框选「等级区域」用于读级。",
-            "低于 +11 用券，达到目标换下一件；同一动作连续 3 次未命中会停止。");
+        UpdateStatus("采集下面几项后，点开始即可自动增幅。",
+            "按 F6 开始 / F7 停止，随时可暂停。");
     }
 
     private static void SelectHotkey(AntSelect sel, string key)
@@ -95,7 +100,6 @@ public partial class MainForm : Form
     {
         if (_loading) return;
         _config.TargetLevel = numTarget.Value;
-        _config.StartLevel = numStart.Value;
         _config.EquipmentCount = numEquip.Value;
         _config.StartHotkey = cboStartHotkey.Text;
         _config.StopHotkey = cboStopHotkey.Text;
@@ -170,23 +174,21 @@ public partial class MainForm : Form
         if (missing.Count > 0)
         {
             string names = string.Join("、", missing.Select(TemplateKeys.NameOf));
-            UpdateStatus("缺少必需模板：" + names);
-            MessageBox.Show("请先采集必需模板：" + names, "无法开始", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            UpdateStatus("请先采集：" + names);
+            MessageBox.Show("请先采集：" + names, "无法开始", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        // 状态机靠 OCR 读级判断分支（低于阈值用券 / 达标换件），等级区域是必需项
         bool canReadLevel = _config.UseOcr && _config.LevelW >= 8 && LevelReader.Available;
         if (!canReadLevel)
         {
-            const string levelTip = "请采集「等级区域」并确保 Windows OCR 可用；状态机必须读取当前等级才能判断用券 / 增幅 / 换件。";
+            const string levelTip = "请采集「等级区域」，并确保系统识别功能可用。";
             UpdateStatus(levelTip);
             MessageBox.Show(levelTip, "无法读取等级", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        int couponAt = _config.CouponThresholdLevel;
-        string runDetail = $"低于 +{couponAt} 自动用券，达到 +{_config.TargetLevel} 换下一件，共 {_config.EquipmentCount} 件。";
+        string runDetail = $"目标 +{_config.TargetLevel}，共 {_config.EquipmentCount} 件。";
         UpdateStatus("运行中，正在识别屏幕…", runDetail);
         _engine.Start(_config);
         RefreshRunUi(true);
@@ -246,7 +248,7 @@ public partial class MainForm : Form
         btnStop.Danger = running;
         btnStart.Text = $"开始 · {_config.StartHotkey}";
         btnStop.Text = $"停止 · {_config.StopHotkey}";
-        numTarget.Enabled = numStart.Enabled = numEquip.Enabled = !running;
+        numTarget.Enabled = numEquip.Enabled = !running;
         cboStartHotkey.Enabled = cboStopHotkey.Enabled = !running;
         foreach (var row in _templateRows.Values) row.Collect.Enabled = row.Clear.Enabled = !running;
         _tray.Text = running ? "DNF 自动增幅（运行中）" : "DNF 自动增幅";
@@ -418,5 +420,33 @@ public partial class MainForm : Form
             return;
         }
         base.OnFormClosing(e);
+    }
+
+    /// <summary>点输入框以外的任何地方，都把焦点收走，避免蓝框一直亮着。</summary>
+    private void BindFocusRelease(Control root)
+    {
+        foreach (Control child in root.Controls)
+        {
+            if (child is AntInput || child is AntSelect || child == _focusSink) continue;
+            child.MouseDown += (_, _) =>
+            {
+                if (ActiveControl is AntInput || ActiveControl is TextBox) _focusSink.Focus();
+            };
+            BindFocusRelease(child);
+        }
+    }
+
+    /// <summary>不可见的焦点接收器，用于让输入控件失焦。</summary>
+    private sealed class FocusSink : Control
+    {
+        public FocusSink()
+        {
+            SetStyle(ControlStyles.Selectable, true);
+            TabStop = false;
+            Size = new Size(1, 1);
+            Location = new Point(-100, -100);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) { }
     }
 }

@@ -57,7 +57,7 @@ public partial class MainForm : Form
         Controls.Add(header);
 
         // ---------- 任务设置 ----------
-        var task = Section(50, 92, "任务设置", "目标等级 10~30；起始等级是参考值，运行时按屏幕读数校正");
+        var task = Section(50, 92, "任务设置", "设定目标等级和要处理的装备件数");
         Controls.Add(task);
         task.Controls.Add(MakeLabel("目标等级", 20, 44));
         numTarget = new AntNumber { Location = new Point(92, 40), Size = new Size(84, 30), Min = Limits.TargetMin, Max = Limits.TargetMax };
@@ -65,26 +65,20 @@ public partial class MainForm : Form
         task.Controls.Add(numTarget);
         task.Controls.Add(MakeLabel("级", 184, 44));
 
-        task.Controls.Add(MakeLabel("起始等级", 236, 44));
-        numStart = new AntNumber { Location = new Point(308, 40), Size = new Size(84, 30), Min = Limits.LevelMin, Max = Limits.LevelMax };
-        numStart.SetValue(Limits.LevelDefault);
-        task.Controls.Add(numStart);
-        task.Controls.Add(MakeLabel("级", 400, 44));
-
-        task.Controls.Add(MakeLabel("装备数量", 456, 44));
-        numEquip = new AntNumber { Location = new Point(528, 40), Size = new Size(84, 30), Min = Limits.EquipmentMin, Max = Limits.EquipmentMax };
+        task.Controls.Add(MakeLabel("装备数量", 236, 44));
+        numEquip = new AntNumber { Location = new Point(308, 40), Size = new Size(84, 30), Min = Limits.EquipmentMin, Max = Limits.EquipmentMax };
         numEquip.SetValue(Limits.EquipmentDefault);
         task.Controls.Add(numEquip);
-        task.Controls.Add(MakeLabel("件", 620, 44));
+        task.Controls.Add(MakeLabel("件", 400, 44));
 
         // ---------- 识别模板 ----------
-        var tpl = Section(142, 204, "识别模板", "增幅按钮 / 增幅确认必需；掉级重置时需采集装备 / 选择装备 / 增幅券完成确认");
+        var tpl = Section(142, 204, "识别模板", "采集一次即可，之后自动使用");
         Controls.Add(tpl);
         var tip = new ToolTip();
         for (int i = 0; i < TemplateKeys.All.Length; i++)
         {
             var (key, name, hint) = TemplateKeys.All[i];
-            int y = 40 + i * 23;
+            int y = 40 + i * 26;
             tpl.Controls.Add(MakeLabel(name, 20, y, AntStyle.TextPri, bold: true));
 
             var status = new Label
@@ -102,7 +96,7 @@ public partial class MainForm : Form
             {
                 Text = "采集",
                 Location = new Point(174, y - 3),
-                Size = new Size(60, 26),
+                Size = new Size(60, 22),
                 Font = FontSmall
             };
             var clear = new AntButton
@@ -110,7 +104,7 @@ public partial class MainForm : Form
                 Kind = AntButton.AntKind.Text,
                 Text = "清除",
                 Location = new Point(242, y - 3),
-                Size = new Size(50, 26),
+                Size = new Size(50, 22),
                 Font = FontSmall
             };
             tpl.Controls.Add(collect);
@@ -181,7 +175,7 @@ public partial class MainForm : Form
         statusPanel.Controls.Add(MakeLabel("运行状态", 20, 8, AntStyle.TextSec, bold: true));
         lblStatus = new Label
         {
-            Text = "请采集「增幅按钮 / 增幅确认」；另备「等级区域」用于读级判断成败。",
+            Text = "采集下面几项后，点开始即可自动增幅。",
             Location = new Point(20, 30),
             Size = new Size(WinW - 40, 20),
             Font = FontSmall,
@@ -190,7 +184,7 @@ public partial class MainForm : Form
         };
         lblDetail = new Label
         {
-            Text = "点增幅 → 点确定 → 等结果；掉到 +10 及以下自动重置到 +12 后继续。",
+            Text = "按 F6 开始 / F7 停止，随时可暂停。",
             Location = new Point(20, 50),
             Size = new Size(WinW - 40, 20),
             Font = FontSmall,

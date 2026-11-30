@@ -65,7 +65,7 @@ internal sealed class AutomationEngine
         if (missing.Count > 0)
         {
             Finished?.Invoke(false,
-                "请先采集必需模板：" + string.Join("、", missing.Select(TemplateKeys.NameOf)));
+                "请先采集：" + string.Join("、", missing.Select(TemplateKeys.NameOf)));
             return;
         }
 
@@ -111,13 +111,13 @@ internal sealed class AutomationEngine
     {
         var ctx = new RunContext
         {
-            LastLevel = Math.Clamp(cfg.StartLevel, 0, Limits.LevelMax),
+            LastLevel = 0,
             EquipTotal = cfg.EquipmentCount
         };
         try
         {
             State?.Invoke("开始运行，正在识别屏幕…");
-            Logger.Info($"启动：装备 {ctx.EquipTotal} 件，目标 +{cfg.TargetLevel}，用券阈值 +{cfg.CouponThresholdLevel}");
+            Logger.Info($"启动：装备 {ctx.EquipTotal} 件，目标 +{cfg.TargetLevel}");
 
             while (!ctx.Done)
             {
@@ -163,7 +163,7 @@ internal sealed class AutomationEngine
         {
             if (cooling) return;
             Hit(ctx);
-            State?.Invoke("券流程：点最后一个「确认」");
+            State?.Invoke("使用增幅券，点「确认」");
             await ClickMatchAsync(resetConfirm.Value, cfg, v, ctx, token);
             await WaitDialogSwitchAsync(resetConfirm.Value.Center, cfg, token);
             ctx.DialogStep = 0;
@@ -180,7 +180,7 @@ internal sealed class AutomationEngine
             if (ctx.Step == Step.CouponDialog)
             {
                 ctx.DialogStep++;
-                State?.Invoke($"券流程：点第 {ctx.DialogStep} 次「确定」");
+                State?.Invoke($"使用增幅券，点第 {ctx.DialogStep} 次「确定」");
                 await ClickMatchAsync(amplifyConfirm.Value, cfg, v, ctx, token);
                 await WaitDialogSwitchAsync(amplifyConfirm.Value.Center, cfg, token);
                 Logger.Info($"券弹窗 {ctx.DialogStep}/2 已点");
@@ -188,7 +188,7 @@ internal sealed class AutomationEngine
             }
             else
             {
-                State?.Invoke("点增幅二次确认");
+                State?.Invoke("点「确定」继续增幅");
                 await ClickMatchAsync(amplifyConfirm.Value, cfg, v, ctx, token);
                 await WaitDialogSwitchAsync(amplifyConfirm.Value.Center, cfg, token);
                 ctx.AwaitingResult = true;
@@ -203,7 +203,7 @@ internal sealed class AutomationEngine
             if (cooling) return;
             if (level == null)
             {
-                Miss(ctx, "OCR 读级", cfg, ctx.LastLevel);
+                Miss(ctx, "读取等级", cfg, ctx.LastLevel);
                 return;
             }
 
@@ -235,7 +235,7 @@ internal sealed class AutomationEngine
 
             if (level.Value < cfg.CouponThresholdLevel)
             {
-                State?.Invoke($"当前 +{level.Value} 低于 +{cfg.CouponThresholdLevel}，ESC 后用券");
+                State?.Invoke($"当前 +{level.Value}，等级偏低，改用增幅券");
                 NativeInput.Key(NativeMethods.VK_ESCAPE);
                 await Task.Delay(cfg.ResetStepDelayMs, token);
                 ctx.Step = Step.KeyCoupon;
@@ -291,7 +291,7 @@ internal sealed class AutomationEngine
                 return;
             }
             Hit(ctx);
-            State?.Invoke(coupon ? "券场景：选一件装备" : "选一件装备");
+            State?.Invoke("选择装备");
             await ClickMatchAsync(chosen.Value, cfg, v, ctx, token);
             await Task.Delay(cfg.ResetStepDelayMs, token);
             ctx.CurrentPosition = chosen.Value.Center;
@@ -305,7 +305,7 @@ internal sealed class AutomationEngine
         {
             case Step.KeyCoupon:
                 Hit(ctx);
-                State?.Invoke($"按数字 {cfg.CouponKey} 使用 +12 券");
+                State?.Invoke("使用 +12 增幅券");
                 NativeInput.Digit(cfg.CouponKey[0]);
                 await Task.Delay(Math.Max(cfg.ResetStepDelayMs, 800), token);
                 ctx.Step = Step.PickCoupon;
@@ -314,7 +314,7 @@ internal sealed class AutomationEngine
             case Step.KeyAmplifier:
             case Step.Boot:
                 Hit(ctx);
-                State?.Invoke($"按数字 {cfg.AmplifierKey} 使用增幅器");
+                State?.Invoke("使用增幅器");
                 NativeInput.Digit(cfg.AmplifierKey[0]);
                 await Task.Delay(Math.Max(cfg.ResetStepDelayMs, 1200), token);
                 ctx.Step = Step.SelectEquip;
@@ -369,9 +369,9 @@ internal sealed class AutomationEngine
     {
         if (ctx.CurrentPosition.HasValue) ctx.HandledPositions.Add(ctx.CurrentPosition.Value);
         ctx.ProcessedCount++;
-        Progress?.Invoke(ctx.ProcessedCount, ctx.EquipTotal, success ? "完成" : "失败(换件)", level);
+        Progress?.Invoke(ctx.ProcessedCount, ctx.EquipTotal, success ? "完成" : "跳过", level);
         State?.Invoke($"第 {ctx.ProcessedCount}/{ctx.EquipTotal} 件" +
-            (success ? "达标" : "无可用券") + "，换下一件");
+            (success ? "已完成" : "无可用券") + "，换下一件");
         Logger.Info($"第 {ctx.ProcessedCount}/{ctx.EquipTotal} 件{(success ? "达标" : "券不可用")}，位置已记录");
 
         ctx.CurrentPosition = null;
@@ -399,13 +399,13 @@ internal sealed class AutomationEngine
     {
         if (ctx.MissAction == action) ctx.MissStreak++;
         else { ctx.MissAction = action; ctx.MissStreak = 1; }
-        Logger.Info($"未命中：{action}（连续 {ctx.MissStreak}/{cfg.MaxMissStreak}，当前 +{level}，最佳匹配 {TemplateMatcher.LastBestScore:P0}）");
-        State?.Invoke($"未命中：{action}（{ctx.MissStreak}/{cfg.MaxMissStreak}）");
+        Logger.Info($"未识别：{action}（连续 {ctx.MissStreak}/{cfg.MaxMissStreak}，当前 +{level}，最佳匹配 {TemplateMatcher.LastBestScore:P0}）");
+        State?.Invoke($"未识别到「{action}」，正在重试（{ctx.MissStreak}/{cfg.MaxMissStreak}）");
         if (ctx.MissStreak >= cfg.MaxMissStreak)
         {
             ctx.Done = true;
-            string msg = $"连续 {cfg.MaxMissStreak} 次「{action}」未命中，已停止。" +
-                $"当前 +{level}，已完成 {ctx.ProcessedCount}/{ctx.EquipTotal} 件；请检查模板/OCR。";
+            string msg = $"连续 {cfg.MaxMissStreak} 次未识别到「{action}」，已停止。" +
+                $"当前 +{level}，已完成 {ctx.ProcessedCount}/{ctx.EquipTotal} 件；请检查采集的模板是否清晰。";
             Logger.Error("Stalled", new Exception(msg));
             Finished?.Invoke(false, msg);
         }
