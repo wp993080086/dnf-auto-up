@@ -36,17 +36,43 @@ internal static class LevelReader
 
     public static async Task<int?> ReadAsync(Bitmap region)
     {
+        string? text = await RecognizeAsync(region);
+        if (text == null) return null;
+        var parsed = Parse(text);
+        Logger.Info($"OCR 文本=\"{text.Replace("\r", "").Replace("\n", " ")}\" → {parsed?.ToString() ?? "无"}");
+        return parsed;
+    }
+
+    /// <summary>读取任意区域的原始 OCR 文本（公告栏用），失败返回 null。</summary>
+    public static async Task<string?> ReadTextAsync(Bitmap region)
+    {
+        string? text = await RecognizeAsync(region);
+        if (text != null)
+            Logger.Info($"公告 OCR 文本=\"{text.Replace("\r", "").Replace("\n", " ")}\"");
+        return text;
+    }
+
+    private static async Task<string?> RecognizeAsync(Bitmap region)
+    {
         var engine = Engine;
         if (engine == null) return null;
         try
         {
+            // 小字放大 3 倍再识别，显著提高游戏内彩色/描边文字的识别率
+            using var big = new Bitmap(region.Width * 3, region.Height * 3, PixelFormat.Format32bppArgb);
+            using (var g = System.Drawing.Graphics.FromImage(big))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.DrawImage(region, 0, 0, big.Width, big.Height);
+            }
             using var ms = new MemoryStream();
-            region.Save(ms, ImageFormat.Png);
+            big.Save(ms, ImageFormat.Png);
             ms.Position = 0;
             var decoder = await BitmapDecoder.CreateAsync(ms.AsRandomAccessStream());
             using var software = await decoder.GetSoftwareBitmapAsync();
             var result = await engine.RecognizeAsync(software);
-            return Parse(result.Text);
+            return result.Text;
         }
         catch (Exception ex)
         {

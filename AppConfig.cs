@@ -26,6 +26,7 @@ internal static class Limits
 
     public const int ResultTimeoutMin = 1000;
     public const int ResultTimeoutMax = 60000;
+    public const int ResultTimeoutDefault = 20000;
 
     public const int ConfirmTimeoutMin = 500;
     public const int ConfirmTimeoutMax = 30000;
@@ -65,23 +66,27 @@ internal static class TemplateKeys
 {
     public const string Amplify = "amplify";
     public const string AmplifyConfirm = "amplify_confirm";
+    public const string CouponConfirm = "coupon_confirm";
     public const string Level = "level";
     public const string Equip = "equip";
     public const string SelectEquip = "select_equip";
-    public const string ResetConfirm = "reset_confirm";
+    public const string AmplifyFail = "amplify_fail";
+    public const string Notice = "notice";
 
     public static readonly (string Key, string Name, string Hint)[] All =
     {
+        (Equip,          "装备图标",     "装备栏里目标装备的图标"),
         (Amplify,        "增幅按钮",     "增幅界面上的「增幅（Space）」按钮"),
-        (AmplifyConfirm, "增幅确认",     "点增幅后弹出的「确定」按钮"),
+        (AmplifyConfirm, "增幅确定",     "点增幅后弹出的「确定」按钮"),
+        (CouponConfirm,  "券确定按钮",   "使用增幅券并选好装备后弹出的「确定」按钮"),
         (SelectEquip,    "选择装备按钮", "增幅界面上的「选择装备」按钮"),
-        (Equip,          "装备图标",     "装备栏里任意一件装备的图标"),
-        (ResetConfirm,   "增幅券完成确认", "用券后弹出的「确认」按钮"),
-        (Level,          "等级区域",     "装备当前的增幅等级数字，如 +12")
+        (Level,          "等级区域",     "增幅界面顶部装备增幅等级全名，比如：+12 XXX武器"),
+        (AmplifyFail,    "增幅失败文字", "增幅界面装备名字下的“增幅失败”文案"),
+        (Notice,         "公告栏区域",   "右上角公告栏，含最新一条增幅结果文字，用于兜底判断成功/失败")
     };
 
     public static readonly string[] Required =
-        { Amplify, AmplifyConfirm, SelectEquip, Equip, ResetConfirm };
+        { Amplify, AmplifyConfirm, CouponConfirm, SelectEquip, Equip };
 
     public static string PathOf(string key) => Path.Combine(AppPaths.TemplateDir, key + ".png");
 
@@ -110,11 +115,99 @@ internal class AppConfig
     public int LevelW { get; set; }
     public int LevelH { get; set; }
 
+    /// <summary>等级区域中心相对「增幅按钮」匹配中心的偏移，按采集时按钮宽度归一化。</summary>
+    public double LevelAnchorDx { get; set; }
+    public double LevelAnchorDy { get; set; }
+
+    /// <summary>采集锚点时增幅按钮模板的宽度；0 表示没有锚点，回退到绝对坐标。</summary>
+    public int LevelAnchorButtonWidth { get; set; }
+
     public Rectangle GetLevelRect() => new(LevelX, LevelY, LevelW, LevelH);
 
     public void SetLevelRect(Rectangle r)
     {
         LevelX = r.X; LevelY = r.Y; LevelW = r.Width; LevelH = r.Height;
+    }
+
+    public bool HasLevelAnchor => LevelAnchorButtonWidth > 0 && LevelW >= 8 && LevelH >= 8;
+
+    /// <summary>采集等级区域时，用同屏匹配到的增幅按钮建立锚点。</summary>
+    public void SetLevelAnchor(Rectangle levelRect, Point amplifyCenter, int buttonWidth)
+    {
+        if (buttonWidth <= 0) return;
+        SetLevelRect(levelRect);
+        double cx = levelRect.X + levelRect.Width / 2.0;
+        double cy = levelRect.Y + levelRect.Height / 2.0;
+        LevelAnchorDx = (cx - amplifyCenter.X) / buttonWidth;
+        LevelAnchorDy = (cy - amplifyCenter.Y) / buttonWidth;
+        LevelAnchorButtonWidth = buttonWidth;
+    }
+
+    public void ClearLevelAnchor()
+    {
+        LevelAnchorDx = 0;
+        LevelAnchorDy = 0;
+        LevelAnchorButtonWidth = 0;
+    }
+
+    /// <summary>公告栏区域的虚拟桌面矩形，运行时 OCR 最后一行判断增幅结果。</summary>
+    public int NoticeX { get; set; }
+    public int NoticeY { get; set; }
+    public int NoticeW { get; set; }
+    public int NoticeH { get; set; }
+
+    public double NoticeAnchorDx { get; set; }
+    public double NoticeAnchorDy { get; set; }
+    public int NoticeAnchorButtonWidth { get; set; }
+
+    public Rectangle GetNoticeRect() => new(NoticeX, NoticeY, NoticeW, NoticeH);
+
+    public void SetNoticeRect(Rectangle r)
+    {
+        NoticeX = r.X; NoticeY = r.Y; NoticeW = r.Width; NoticeH = r.Height;
+    }
+
+    public bool HasNoticeAnchor => NoticeAnchorButtonWidth > 0 && NoticeW >= 8 && NoticeH >= 8;
+
+    public void SetNoticeAnchor(Rectangle noticeRect, Point amplifyCenter, int buttonWidth)
+    {
+        if (buttonWidth <= 0) return;
+        SetNoticeRect(noticeRect);
+        double cx = noticeRect.X + noticeRect.Width / 2.0;
+        double cy = noticeRect.Y + noticeRect.Height / 2.0;
+        NoticeAnchorDx = (cx - amplifyCenter.X) / buttonWidth;
+        NoticeAnchorDy = (cy - amplifyCenter.Y) / buttonWidth;
+        NoticeAnchorButtonWidth = buttonWidth;
+    }
+
+    public void ClearNoticeAnchor()
+    {
+        NoticeAnchorDx = 0;
+        NoticeAnchorDy = 0;
+        NoticeAnchorButtonWidth = 0;
+    }
+
+    public Rectangle GetNoticeRect(Point amplifyCenter, int currentButtonWidth)
+    {
+        if (!HasNoticeAnchor || currentButtonWidth <= 0) return GetNoticeRect();
+        double scale = currentButtonWidth / (double)NoticeAnchorButtonWidth;
+        int w = Math.Max(8, (int)Math.Round(NoticeW * scale));
+        int h = Math.Max(8, (int)Math.Round(NoticeH * scale));
+        int cx = amplifyCenter.X + (int)Math.Round(NoticeAnchorDx * currentButtonWidth);
+        int cy = amplifyCenter.Y + (int)Math.Round(NoticeAnchorDy * currentButtonWidth);
+        return new Rectangle(cx - w / 2, cy - h / 2, w, h);
+    }
+
+    /// <summary>优先按增幅按钮当前位置推算等级区域；没有锚点时回退到采集时的绝对坐标。</summary>
+    public Rectangle GetLevelRect(Point amplifyCenter, int currentButtonWidth)
+    {
+        if (!HasLevelAnchor || currentButtonWidth <= 0) return GetLevelRect();
+        double scale = currentButtonWidth / (double)LevelAnchorButtonWidth;
+        int w = Math.Max(8, (int)Math.Round(LevelW * scale));
+        int h = Math.Max(8, (int)Math.Round(LevelH * scale));
+        int cx = amplifyCenter.X + (int)Math.Round(LevelAnchorDx * currentButtonWidth);
+        int cy = amplifyCenter.Y + (int)Math.Round(LevelAnchorDy * currentButtonWidth);
+        return new Rectangle(cx - w / 2, cy - h / 2, w, h);
     }
 
     /// <summary>模板匹配置信度，越高越严格。</summary>
@@ -130,7 +223,7 @@ internal class AppConfig
     public int ConfirmTimeoutMs { get; set; } = 3000;
 
     /// <summary>确认后等待增幅结果的最长时间（结果约 5 秒，10 秒上限；提前出结果会立即返回）。</summary>
-    public int ResultTimeoutMs { get; set; } = 10000;
+    public int ResultTimeoutMs { get; set; } = Limits.ResultTimeoutDefault;
 
     /// <summary>每轮之间的等待。</summary>
     public int LoopDelayMs { get; set; } = 300;
@@ -223,7 +316,7 @@ internal static class ConfigManager
             : Limits.ResetThresholdDefault;
         cfg.ClickDelayMs = Clamp(cfg.ClickDelayMs, Limits.ClickDelayMin, Limits.ClickDelayMax, 180);
         cfg.ConfirmTimeoutMs = Clamp(cfg.ConfirmTimeoutMs, Limits.ConfirmTimeoutMin, Limits.ConfirmTimeoutMax, 3000);
-        cfg.ResultTimeoutMs = Clamp(cfg.ResultTimeoutMs, Limits.ResultTimeoutMin, Limits.ResultTimeoutMax, 10000);
+        cfg.ResultTimeoutMs = Clamp(cfg.ResultTimeoutMs, Limits.ResultTimeoutMin, Limits.ResultTimeoutMax, Limits.ResultTimeoutDefault);
         cfg.LoopDelayMs = Clamp(cfg.LoopDelayMs, Limits.LoopDelayMin, Limits.LoopDelayMax, 300);
         cfg.ResetAtLevel = Clamp(cfg.ResetAtLevel, 0, Limits.LevelMax, 10);
         cfg.ResetTargetLevel = Clamp(cfg.ResetTargetLevel, 1, Limits.LevelMax, 12);
@@ -241,7 +334,17 @@ internal static class ConfigManager
         if (cfg.LevelW < 8 || cfg.LevelH < 8 || cfg.LevelW > 2000 || cfg.LevelH > 2000)
         {
             cfg.LevelX = cfg.LevelY = cfg.LevelW = cfg.LevelH = 0;
+            cfg.ClearLevelAnchor();
         }
+        if (!double.IsFinite(cfg.LevelAnchorDx) || !double.IsFinite(cfg.LevelAnchorDy))
+            cfg.ClearLevelAnchor();
+        if (cfg.NoticeW < 8 || cfg.NoticeH < 8 || cfg.NoticeW > 2000 || cfg.NoticeH > 2000)
+        {
+            cfg.NoticeX = cfg.NoticeY = cfg.NoticeW = cfg.NoticeH = 0;
+            cfg.ClearNoticeAnchor();
+        }
+        if (!double.IsFinite(cfg.NoticeAnchorDx) || !double.IsFinite(cfg.NoticeAnchorDy))
+            cfg.ClearNoticeAnchor();
     }
 
     private static int Clamp(int value, int min, int max, int fallback) =>

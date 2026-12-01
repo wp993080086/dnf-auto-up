@@ -13,7 +13,7 @@ public partial class MainForm : Form
     private Bitmap? _background;
 
     private AntNumber numTarget = null!, numEquip = null!;
-    private AntButton btnStart = null!, btnStop = null!;
+    private AntButton btnStart = null!, btnStop = null!, btnLogs = null!;
     private AntSelect cboStartHotkey = null!, cboStopHotkey = null!;
     private Label lblState = null!, lblStatus = null!, lblDetail = null!;
 
@@ -46,6 +46,7 @@ public partial class MainForm : Form
 
         btnStart.Click += (_, _) => StartEngine();
         btnStop.Click += (_, _) => StopEngine();
+        btnLogs.Click += (_, _) => OpenLogsFolder();
         foreach (var row in _templateRows.Values)
         {
             string key = row.Key;
@@ -137,11 +138,64 @@ public partial class MainForm : Form
     {
         if (_engine.Running) return;
         if (!CaptureOverlay.CaptureRegion(this, key, out var rect)) return;
-        if (key == TemplateKeys.Level) _config.SetLevelRect(rect);
+        if (key == TemplateKeys.Level)
+        {
+            _config.SetLevelRect(rect);
+            TryAnchorRegion(rect, "等级区域", true);
+        }
+        else if (key == TemplateKeys.Notice)
+        {
+            _config.SetNoticeRect(rect);
+            TryAnchorRegion(rect, "公告栏区域", false);
+        }
         UpdateTemplateStatus();
         SaveConfig();
+        bool area = key is TemplateKeys.Level or TemplateKeys.Notice;
+        bool anchored = key == TemplateKeys.Level ? _config.HasLevelAnchor : _config.HasNoticeAnchor;
         UpdateStatus($"已采集「{TemplateKeys.NameOf(key)}」" +
-            (key == TemplateKeys.Level ? $"，读级区域 {rect.Width}x{rect.Height}" : ""));
+            (area
+                ? $"，区域 {rect.Width}x{rect.Height}" + (anchored ? "，已锚定增幅按钮" : "，未锚定（用绝对坐标）")
+                : ""));
+    }
+
+    /// <summary>采集区域时在同一屏找增幅按钮，记录相对偏移；失败则保留绝对坐标。</summary>
+    private bool TryAnchorRegion(Rectangle rect, string label, bool level)
+    {
+        try
+        {
+            string path = TemplateKeys.PathOf(TemplateKeys.Amplify);
+            if (!File.Exists(path))
+            {
+                Logger.Info($"锚定{label}：未采集增幅按钮，暂用绝对坐标");
+                return false;
+            }
+            using var tpl = new Bitmap(path);
+            var v = ScreenCapture.Bounds;
+            using var screen = ScreenCapture.Capture();
+            var match = TemplateMatcher.Find(screen, tpl, _config.MatchThreshold);
+            if (match == null)
+            {
+                Logger.Info($"锚定{label}：未匹配到增幅按钮（最佳 {TemplateMatcher.LastBestScore:P0}），暂用绝对坐标");
+                return false;
+            }
+            var center = new Point(match.Value.Center.X + v.X, match.Value.Center.Y + v.Y);
+            if (level)
+            {
+                _config.SetLevelAnchor(rect, center, tpl.Width);
+                Logger.Info($"锚定{label}：偏移 {_config.LevelAnchorDx:F3}/{_config.LevelAnchorDy:F3} × 按钮宽 {tpl.Width}");
+            }
+            else
+            {
+                _config.SetNoticeAnchor(rect, center, tpl.Width);
+                Logger.Info($"锚定{label}：偏移 {_config.NoticeAnchorDx:F3}/{_config.NoticeAnchorDy:F3} × 按钮宽 {tpl.Width}");
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("AnchorRegion_" + label, ex);
+            return false;
+        }
     }
 
     private void ClearTemplate(string key)
@@ -151,7 +205,21 @@ public partial class MainForm : Form
         {
             string path = TemplateKeys.PathOf(key);
             if (File.Exists(path)) File.Delete(path);
-            if (key == TemplateKeys.Level) _config.SetLevelRect(Rectangle.Empty);
+            if (key == TemplateKeys.Level)
+            {
+                _config.SetLevelRect(Rectangle.Empty);
+                _config.ClearLevelAnchor();
+            }
+            if (key == TemplateKeys.Notice)
+            {
+                _config.SetNoticeRect(Rectangle.Empty);
+                _config.ClearNoticeAnchor();
+            }
+            if (key == TemplateKeys.Amplify)
+            {
+                _config.ClearLevelAnchor();
+                _config.ClearNoticeAnchor();
+            }
         }
         catch (Exception ex)
         {
@@ -190,6 +258,7 @@ public partial class MainForm : Form
 
         string runDetail = $"目标 +{_config.TargetLevel}，共 {_config.EquipmentCount} 件。";
         UpdateStatus("运行中，正在识别屏幕…", runDetail);
+        RunLogger.Start(_config.TargetLevel, _config.EquipmentCount);
         _engine.Start(_config);
         RefreshRunUi(true);
         ShowOverlay($"自动增幅 · 目标 +{_config.TargetLevel}", true);
@@ -201,6 +270,7 @@ public partial class MainForm : Form
     {
         if (!_engine.Running) return;
         _engine.Stop();
+        RunLogger.Stop();
         UpdateStatus("正在停止…");
         lblState.Text = "运行中 · 正在停止";
         _overlay?.UpdateText("自动增幅 · 正在停止", false);
@@ -208,7 +278,8 @@ public partial class MainForm : Form
 
     private void Engine_State(string text)
     {
-        BeginInvokeUi(() =>
+        RunLogger.State(text);
+        InvokeUiSync(() =>
         {
             lblState.Text = "运行中 · " + text;
             lblStatus.Text = text;
@@ -218,7 +289,8 @@ public partial class MainForm : Form
 
     private void Engine_Progress(int index, int total, string result, int level)
     {
-        BeginInvokeUi(() =>
+        RunLogger.Progress(index, total, result, level);
+        InvokeUiSync(() =>
         {
             lblDetail.Text = $"第 {index}/{total} 件 · {result} · 当前 +{level} / 目标 +{_config.TargetLevel}";
             _overlay?.UpdateText($"自动增幅 · 第 {index}/{total} 件 · +{level}", true);
@@ -227,6 +299,7 @@ public partial class MainForm : Form
 
     private void Engine_Finished(bool success, string message)
     {
+        RunLogger.Finish(success, message);
         BeginInvokeUi(() =>
         {
             RefreshRunUi(false);
@@ -290,6 +363,17 @@ public partial class MainForm : Form
         if (IsDisposed || !IsHandleCreated) return;
         try { BeginInvoke(action); }
         catch (Exception ex) { Logger.Error("BeginInvoke", ex); }
+    }
+
+    /// <summary>
+    /// 状态栏同步刷新：用同步 Invoke 强制 UI 立即处理，避免 BeginInvoke 排队导致
+    /// 「界面上已点完，状态栏才慢慢跟上」。工作线程短阻塞到 UI 处理完，换来状态与动作同步。
+    /// </summary>
+    private void InvokeUiSync(Action action)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { Invoke(action); }
+        catch (Exception ex) { Logger.Error("InvokeUiSync", ex); }
     }
 
     // ---------- 热键 ----------
@@ -422,13 +506,32 @@ public partial class MainForm : Form
         base.OnFormClosing(e);
     }
 
-    /// <summary>点采集项前的 ?，预览该项的示例图（图片放在 help-images 目录，文件名 = 模板 key.png）。</summary>
+    /// <summary>点采集项前的 ?，预览该项的示例图（图嵌入 EXE，文件名 = 模板 key.png）。</summary>
     private void ShowHelpImage(string key, string displayName)
     {
-        string dir = AppPaths.HelpImageDir;
-        Directory.CreateDirectory(dir);
-        using var form = new ImagePreviewForm(key, displayName, dir);
+        using var form = new ImagePreviewForm(key, displayName);
         form.ShowDialog(this);
+    }
+
+    /// <summary>打开日志目录（不存在则创建），供查看运行日志与 error.log。</summary>
+    private void OpenLogsFolder()
+    {
+        try
+        {
+            string dir = RunLogger.LogDir;
+            Directory.CreateDirectory(dir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = "\"" + dir + "\"",
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("无法打开日志目录：" + ex.Message, "查看日志",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     /// <summary>点输入框以外的任何地方，都把焦点收走，避免蓝框一直亮着。</summary>

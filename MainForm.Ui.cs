@@ -3,7 +3,7 @@ namespace DnfAutoUp;
 public partial class MainForm : Form
 {
     private const int WinW = 640;
-    private const int WinH = 537;
+    private const int WinH = 510;
 
     private readonly Dictionary<string, TemplateRow> _templateRows = new(StringComparer.OrdinalIgnoreCase);
 
@@ -24,6 +24,8 @@ public partial class MainForm : Form
     {
         Text = "DNF 自动增幅";
         Font = FontNormal;
+        // 硬编码像素布局不参与 WinForms 自动缩放，避免不同 DPI 下文字挤压/错位
+        AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -56,29 +58,29 @@ public partial class MainForm : Form
         });
         Controls.Add(header);
 
-        // ---------- 任务设置 ----------
-        var task = Section(50, 92, "任务设置", "设定目标等级和要处理的装备件数");
+        // ---------- 任务设置（去掉标题和描述，压缩高度） ----------
+        var task = Section(50, 46, null, null);
         Controls.Add(task);
-        task.Controls.Add(MakeLabel("目标等级", 20, 44));
-        numTarget = new AntNumber { Location = new Point(92, 40), Size = new Size(84, 30), Min = Limits.TargetMin, Max = Limits.TargetMax };
+        task.Controls.Add(MakeLabel("目标等级", 20, 12));
+        numTarget = new AntNumber { Location = new Point(92, 8), Size = new Size(84, 30), Min = Limits.TargetMin, Max = Limits.TargetMax };
         numTarget.SetValue(Limits.TargetDefault);
         task.Controls.Add(numTarget);
-        task.Controls.Add(MakeLabel("级", 184, 44));
+        task.Controls.Add(MakeLabel("级", 184, 12));
 
-        task.Controls.Add(MakeLabel("装备数量", 236, 44));
-        numEquip = new AntNumber { Location = new Point(308, 40), Size = new Size(84, 30), Min = Limits.EquipmentMin, Max = Limits.EquipmentMax };
+        task.Controls.Add(MakeLabel("装备数量", 236, 12));
+        numEquip = new AntNumber { Location = new Point(308, 8), Size = new Size(84, 30), Min = Limits.EquipmentMin, Max = Limits.EquipmentMax };
         numEquip.SetValue(Limits.EquipmentDefault);
         task.Controls.Add(numEquip);
-        task.Controls.Add(MakeLabel("件", 400, 44));
+        task.Controls.Add(MakeLabel("件", 400, 12));
 
         // ---------- 识别模板 ----------
-        var tpl = Section(142, 204, "识别模板", "采集一次即可，之后自动使用");
+        var tpl = Section(96, 226, "识别模板", "采集一次即可，之后自动使用");
         Controls.Add(tpl);
         var tip = new ToolTip();
         for (int i = 0; i < TemplateKeys.All.Length; i++)
         {
             var (key, name, hint) = TemplateKeys.All[i];
-            int y = 40 + i * 26;
+            int y = 40 + i * 22;
 
             var help = new HelpBadge { Location = new Point(20, y + 1) };
             tip.SetToolTip(help, "查看采集示例图");
@@ -132,7 +134,7 @@ public partial class MainForm : Form
         }
 
         // ---------- 运行控制 ----------
-        var run = Section(346, 110, "运行控制", null);
+        var run = Section(322, 110, "运行控制", null);
         Controls.Add(run);
         btnStart = new AntButton
         {
@@ -174,8 +176,8 @@ public partial class MainForm : Form
         // ---------- 状态 ----------
         var statusPanel = new AntPanel
         {
-            Location = new Point(0, 456),
-            Size = new Size(WinW, WinH - 456),
+            Location = new Point(0, 432),
+            Size = new Size(WinW, WinH - 432),
             BackColor = Color.Transparent
         };
         statusPanel.Controls.Add(MakeLabel("运行状态", 20, 8, AntStyle.TextSec, bold: true));
@@ -199,11 +201,21 @@ public partial class MainForm : Form
         };
         statusPanel.Controls.Add(lblStatus);
         statusPanel.Controls.Add(lblDetail);
+
+        btnLogs = new AntButton
+        {
+            Kind = AntButton.AntKind.Text,
+            Text = "查看日志",
+            Location = new Point(WinW - 108, 4),
+            Size = new Size(88, 26),
+            Font = FontSmall
+        };
+        statusPanel.Controls.Add(btnLogs);
         Controls.Add(statusPanel);
     }
 
     /// <summary>带标题的内容区（上半浅色渐变，容器透明透出背景）。</summary>
-    private static AntPanel Section(int y, int height, string title, string? hint)
+    private static AntPanel Section(int y, int height, string? title, string? hint)
     {
         var panel = new AntPanel
         {
@@ -211,7 +223,8 @@ public partial class MainForm : Form
             Size = new Size(WinW, height),
             BackColor = Color.Transparent
         };
-        panel.Controls.Add(MakeLabel(title, 20, 10, AntStyle.TextPri, bold: true, size: 10.5f));
+        if (title != null)
+            panel.Controls.Add(MakeLabel(title, 20, 10, AntStyle.TextPri, bold: true, size: 10.5f));
         if (hint != null)
         {
             var w = TextRenderer.MeasureText(title, AntStyle.GetFont(10.5f, FontStyle.Bold),
@@ -261,7 +274,7 @@ public partial class MainForm : Form
     {
         base.OnPaint(e);
         using var brush = new SolidBrush(AntStyle.Split);
-        foreach (int y in new[] { 48, 140, 344, 454 })
+        foreach (int y in new[] { 48, 94, 320, 430 })
             e.Graphics.FillRectangle(brush, 0, y, Width, 2);
     }
 }

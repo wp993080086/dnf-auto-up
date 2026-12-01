@@ -1,4 +1,5 @@
 using System.Drawing.Imaging;
+using System.Text.RegularExpressions;
 
 namespace DnfAutoUp;
 
@@ -10,6 +11,23 @@ namespace DnfAutoUp;
 /// </summary>
 internal sealed class AutomationEngine
 {
+    // 点确定后先纯等待这么久（增幅动画期），之后才开始检测失败文字/公告栏。
+    // 5 秒：动画期界面数字还没刷新，太早判会拿到旧数据。
+    private const int ResultGraceMs = 5000;
+
+    // 动画结束后检测「增幅失败」文字的次数与间隔：5 秒后每 500ms 一次，共 6 次（到 8 秒）。
+    // 失败文字只闪现约 2 秒，单次检测容易错过，连续 6 次提高捕获率。
+    private const int MaxFailChecks = 6;
+    private const int FailCheckIntervalMs = 500;
+
+    // 看门狗：太久没有任何有效推进（点击/按键/状态切换）说明卡在某个静默分支，
+    // 按一次 ESC 回到增幅器重来；连续多次仍无进展才真正停止。
+    private const int WatchdogMs = 40000;
+    private const int MaxRecoveries = 3;
+
+    // 券场景里不可选择的装备图标会变黑，NCC 分数下降；放宽匹配后再靠亮度/彩度过滤
+    private const double CouponEquipThreshold = 0.65;
+
     private readonly Dictionary<string, Bitmap> _templates = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _cts;
     private Task? _task;
@@ -55,6 +73,15 @@ internal sealed class AutomationEngine
         public int MissStreak;
         public DateTime CooldownUntil;
         public int Round;
+        public int PickWait;
+        public DateTime? LevelWaitSince;
+        public DateTime? LastNoticeRead;
+        public DateTime? AmplificationStartedAt; // 点增幅的时刻：等 ResultGraceMs 后才采集等级
+        public int FailChecksDone;               // 本轮已检测「增幅失败」文字的次数
+        public DateTime LastFailCheckAt;         // 上次检测失败文字的时刻
+        public DateTime LastProgressAt;          // 上次有效推进（点击/按键/状态切换）时刻，看门狗用
+        public int Recoveries;                   // 看门狗已执行的自恢复次数
+        public Step LastLoggedStep = Step.Boot;
         public bool Done;
     }
 
@@ -112,12 +139,14 @@ internal sealed class AutomationEngine
         var ctx = new RunContext
         {
             LastLevel = 0,
-            EquipTotal = cfg.EquipmentCount
+            EquipTotal = cfg.EquipmentCount,
+            LastProgressAt = DateTime.UtcNow
         };
         try
         {
             State?.Invoke("开始运行，正在识别屏幕…");
-            Logger.Info($"启动：装备 {ctx.EquipTotal} 件，目标 +{cfg.TargetLevel}");
+            Logger.Info($"启动：装备 {ctx.EquipTotal} 件，目标 +{cfg.TargetLevel}，等级区域" +
+                (cfg.HasLevelAnchor ? "已锚定到增幅按钮" : "未锚定（绝对坐标）"));
 
             while (!ctx.Done)
             {
@@ -144,141 +173,94 @@ internal sealed class AutomationEngine
         }
     }
 
-    /// <summary>一轮：截图一次 → 检测元素 → 按优先级执行一个原子动作。</summary>
+    /// <summary>一轮：看门狗 → 截图一次 → 检测元素 → 按优先级执行一个原子动作。</summary>
     private async Task Tick(AppConfig cfg, RunContext ctx, CancellationToken token)
     {
+        // 让运行日志/诊断日志每行都带上当前步骤和轮次
+        RunLogger.SetContext(ctx.Step.ToString(), ctx.Round);
+
+        // 看门狗：太久没有任何成功推进，说明卡在某个静默分支或两个动作互相打架。
+        // 按一次 ESC 关掉可能残留的弹窗，回到增幅器重新识别；连续多次仍无进展才停止。
+        if ((DateTime.UtcNow - ctx.LastProgressAt).TotalMilliseconds >= WatchdogMs)
+        {
+            ctx.Recoveries++;
+            Logger.Info($"看门狗：{WatchdogMs / 1000}s 无有效推进，第 {ctx.Recoveries}/{MaxRecoveries} 次自恢复（步骤 {ctx.Step}）");
+            if (ctx.Recoveries >= MaxRecoveries)
+            {
+                ctx.Done = true;
+                string msg = $"已自恢复 {MaxRecoveries} 次仍无进展，已停止。当前步骤 {ctx.Step}，已完成 {ctx.ProcessedCount}/{ctx.EquipTotal} 件；请检查游戏界面与采集的模板。";
+                Logger.Error("WatchdogStop", new Exception(msg));
+                Finished?.Invoke(false, msg);
+                return;
+            }
+            State?.Invoke($"卡住，正在自恢复（{ctx.Recoveries}/{MaxRecoveries}）…");
+            await PressEscapeAsync(300, token);
+            await Task.Delay(cfg.ResetStepDelayMs, token);
+            // 清空本轮临时状态，从增幅器主界面重新走流程
+            ctx.Step = Step.KeyAmplifier;
+            ctx.AwaitingResult = false;
+            ctx.DialogStep = 0;
+            ctx.MissStreak = 0;
+            ctx.MissAction = "";
+            ctx.PickWait = 0;
+            ctx.LevelWaitSince = null;
+            ctx.CooldownUntil = DateTime.MinValue;
+            ctx.FailChecksDone = 0;
+            ctx.LastProgressAt = DateTime.UtcNow;
+            return;
+        }
+
         using var screen = ScreenCapture.Capture();
         var v = ScreenCapture.Bounds;
 
-        var resetConfirm = Find(screen, TemplateKeys.ResetConfirm, cfg.ResetMatchThreshold);
+        bool pickingEquip = ctx.Step == Step.PickAmplify || ctx.Step == Step.PickCoupon;
+        bool couponPick = ctx.Step == Step.PickCoupon;
+
         var amplifyConfirm = Find(screen, TemplateKeys.AmplifyConfirm, cfg);
-        bool hasAmplify = Find(screen, TemplateKeys.Amplify, cfg) != null;
+        var amplifyMatch = Find(screen, TemplateKeys.Amplify, cfg);
+        bool hasAmplify = amplifyMatch != null;
         bool hasSelectEquip = Find(screen, TemplateKeys.SelectEquip, cfg) != null;
-        var equips = FindAllSafe(screen, TemplateKeys.Equip, cfg);
-        int? level = await ReadStableLevelAsync(cfg, ctx, screen, v);
+        // 券场景图标变黑会拉低匹配分数，放宽阈值先找到位置，再用 IsGray 判断是否可选
+        double equipThreshold = couponPick ? CouponEquipThreshold : cfg.MatchThreshold;
+        var equips = FindAllSafe(screen, TemplateKeys.Equip, cfg, equipThreshold);
+        int? level = await ReadStableLevelAsync(cfg, ctx, screen, v, amplifyMatch);
         bool cooling = DateTime.UtcNow < ctx.CooldownUntil;
 
-        // 1. 券流程第三个「确认」弹窗（样式不同，最高优先级）
-        if (resetConfirm != null)
+        // 诊断：步骤变化或每 20 轮记录一次当前识别状态，便于定位静默循环
+        if (ctx.Step != ctx.LastLoggedStep || ctx.Round % 20 == 0)
         {
-            if (cooling) return;
-            Hit(ctx);
-            State?.Invoke("使用增幅券，点「确认」");
-            await ClickMatchAsync(resetConfirm.Value, cfg, v, ctx, token);
-            await WaitDialogSwitchAsync(resetConfirm.Value.Center, cfg, token);
-            ctx.DialogStep = 0;
-            Logger.Info("券流程完成，回到增幅器场景");
-            ctx.Step = Step.KeyAmplifier;
-            return;
+            ctx.LastLoggedStep = ctx.Step;
+            Logger.Info($"诊断 步骤={ctx.Step} 增幅={hasAmplify} 选择装备={hasSelectEquip} " +
+                $"装备图标={equips.Count} 确定弹={amplifyConfirm != null} " +
+                $"等级={level?.ToString() ?? "无"} 锚定={cfg.HasLevelAnchor} 轮={ctx.Round}");
         }
 
-        // 2. 「确定」弹窗：券流程前两次是确定，其余是增幅二次确认
-        if (amplifyConfirm != null)
+        // 选装备阶段必须独占：点完「选择装备」按钮后，下一步就是把鼠标移到装备图标上单击。
+        // 这一步期间绝不能让「增幅」按钮/确定弹等模板抢先——「选择装备」与「增幅」按钮采集
+        // 位置几乎重合，一旦被抢先就会读级 +0 走券流程，永远漏掉点装备这一步。
+        if (pickingEquip)
         {
             if (cooling) return;
-            Hit(ctx);
-            if (ctx.Step == Step.CouponDialog)
+            if (equips.Count == 0)
             {
-                ctx.DialogStep++;
-                State?.Invoke($"使用增幅券，点第 {ctx.DialogStep} 次「确定」");
-                await ClickMatchAsync(amplifyConfirm.Value, cfg, v, ctx, token);
-                await WaitDialogSwitchAsync(amplifyConfirm.Value.Center, cfg, token);
-                Logger.Info($"券弹窗 {ctx.DialogStep}/2 已点");
-                ctx.Step = Step.CouponDialog;
-            }
-            else
-            {
-                State?.Invoke("点「确定」继续增幅");
-                await ClickMatchAsync(amplifyConfirm.Value, cfg, v, ctx, token);
-                await WaitDialogSwitchAsync(amplifyConfirm.Value.Center, cfg, token);
-                ctx.AwaitingResult = true;
-                ctx.ResultDeadline = DateTime.UtcNow.AddMilliseconds(cfg.ResultTimeoutMs);
-            }
-            return;
-        }
-
-        // 3. 增幅界面：读级判断分支
-        if (hasAmplify)
-        {
-            if (cooling) return;
-            if (level == null)
-            {
-                Miss(ctx, "读取等级", cfg, ctx.LastLevel);
-                return;
-            }
-
-            if (ctx.AwaitingResult)
-            {
-                if (level.Value != ctx.LevelBefore)
+                // 装备图标弹出需要时间，给几轮宽限；券场景下图标全黑时按「无可用券」跳过，避免卡死
+                ctx.PickWait++;
+                if (ctx.PickWait >= 10)
                 {
-                    ctx.AwaitingResult = false;
-                    Hit(ctx);
-                    string result = level.Value > ctx.LevelBefore ? "成功" : "失败";
-                    Progress?.Invoke(ctx.ProcessedCount + 1, ctx.EquipTotal, result, level.Value);
-                    State?.Invoke($"增幅{result}，当前 +{level.Value}");
-                    Logger.Info($"增幅结果：{result}，+{ctx.LevelBefore} → +{level.Value}");
+                    Logger.Info($"选装备阶段未识别到装备图标，最佳匹配 {TemplateMatcher.LastBestScore:P0}");
+                    ctx.PickWait = 0;
+                    if (couponPick)
+                    {
+                        Logger.Info("券场景未识别到任何装备图标，判定无可用券，跳过本件");
+                        await FinishEquip(cfg, ctx, false, ctx.LastLevel, token);
+                    }
+                    else Miss(ctx, "识别装备图标", cfg, ctx.LastLevel);
                 }
-                else if (DateTime.UtcNow >= ctx.ResultDeadline)
-                {
-                    ctx.AwaitingResult = false;
-                    Miss(ctx, "等待增幅结果", cfg, level.Value);
-                }
+                else State?.Invoke("正在识别装备图标…");
                 return;
             }
-
-            ctx.Step = Step.AmplifyScene;
-            if (level.Value >= cfg.TargetLevel)
-            {
-                await FinishEquip(cfg, ctx, true, level.Value, token);
-                return;
-            }
-
-            if (level.Value < cfg.CouponThresholdLevel)
-            {
-                State?.Invoke($"当前 +{level.Value}，等级偏低，改用增幅券");
-                NativeInput.Key(NativeMethods.VK_ESCAPE);
-                await Task.Delay(cfg.ResetStepDelayMs, token);
-                ctx.Step = Step.KeyCoupon;
-                ctx.AwaitingResult = false;
-                return;
-            }
-
-            // 达到用券阈值但未达标：点增幅
-            var amplify = Find(screen, TemplateKeys.Amplify, cfg);
-            if (amplify == null) { Miss(ctx, "增幅按钮", cfg, level.Value); return; }
-            Hit(ctx);
-            ctx.LevelBefore = level.Value;
-            ctx.AwaitingResult = true;
-            ctx.ResultDeadline = DateTime.UtcNow.AddMilliseconds(cfg.ResultTimeoutMs);
-            State?.Invoke($"当前 +{level.Value}，点增幅");
-            await ClickMatchAsync(amplify.Value, cfg, v, ctx, token);
-            return;
-        }
-
-        // 4. 按 5 后出现的「选择装备」按钮
-        if (hasSelectEquip)
-        {
-            if (cooling) return;
-            var match = Find(screen, TemplateKeys.SelectEquip, cfg);
-            if (match == null) { Miss(ctx, "选择装备按钮", cfg, ctx.LastLevel); return; }
-            Hit(ctx);
-            State?.Invoke("点「选择装备」");
-            await ClickMatchAsync(match.Value, cfg, v, ctx, token);
-            await WaitDialogSwitchAsync(match.Value.Center, cfg, token);
-            ctx.Step = Step.PickAmplify;
-            return;
-        }
-
-        // 5. 装备栏选件
-        if (equips.Count > 0)
-        {
-            if (ctx.Step != Step.PickAmplify && ctx.Step != Step.PickCoupon)
-            {
-                if (ctx.Step == Step.Boot) ctx.Step = Step.PickAmplify;
-                else return;
-            }
-            if (cooling) return;
-            bool coupon = ctx.Step == Step.PickCoupon;
+            ctx.PickWait = 0;
+            bool coupon = couponPick;
             var chosen = ChooseEquip(screen, equips, ctx, coupon);
             if (chosen == null)
             {
@@ -291,11 +273,248 @@ internal sealed class AutomationEngine
                 return;
             }
             Hit(ctx);
-            State?.Invoke("选择装备");
+            State?.Invoke("单击装备图标");
+            Logger.Info($"单击装备图标，匹配 {chosen.Value.Score:P0}");
             await ClickMatchAsync(chosen.Value, cfg, v, ctx, token);
-            await Task.Delay(cfg.ResetStepDelayMs, token);
+            // 光标停在装备上会浮现装备信息窗，挡住增幅按钮；移到角落让它消失
+            NativeInput.MoveTo(v.X + 1, v.Y + 1, v);
             ctx.CurrentPosition = chosen.Value.Center;
-            ctx.Step = coupon ? Step.CouponDialog : Step.AmplifyScene;
+            if (coupon)
+            {
+                // 券流程：游戏里回车不等于点确定，改为程序点两次「确定」按钮。
+                // 这里只负责选好装备并转入弹窗阶段，等弹窗出现后由 CouponDialog 分支点击。
+                await Task.Delay(700, token);
+                Hit(ctx);
+                ctx.DialogStep = 0;
+                ctx.Step = Step.CouponDialog;
+                Logger.Info("券流程：已选装备，等待确定弹窗");
+            }
+            else
+            {
+                await Task.Delay(cfg.ResetStepDelayMs, token);
+                ctx.Step = Step.AmplifyScene;
+            }
+            return;
+        }
+
+        // 按 5 后的「选择装备」阶段必须独占：只点「选择装备」按钮。
+        // 诊断证实此阶段「确定弹」模板会误命中（起始界面本不该有弹窗），
+        // 若让弹窗分支抢先，程序会反复去点一个根本不存在的弹窗而静默卡死。
+        if (ctx.Step == Step.SelectEquip)
+        {
+            if (cooling) return;
+            if (!hasSelectEquip)
+            {
+                Miss(ctx, "选择装备按钮", cfg, ctx.LastLevel);
+                return;
+            }
+            var match = Find(screen, TemplateKeys.SelectEquip, cfg);
+            if (match == null) { Miss(ctx, "选择装备按钮", cfg, ctx.LastLevel); return; }
+            Hit(ctx);
+            ctx.PickWait = 0;
+            State?.Invoke("点「选择装备」");
+            Logger.Info("点「选择装备」，转入单击装备图标");
+            await ClickMatchAsync(match.Value, cfg, v, ctx, token);
+            await Task.Delay(cfg.ResetStepDelayMs, token);
+            ctx.Step = Step.PickAmplify;
+            return;
+        }
+
+        // 券流程确定弹窗：两次都是「确定」按钮，必须点满 2 次才允许 ESC。
+        // 必须用专用模板 coupon_confirm——增幅弹窗的确定模板在券弹窗里会误命中「取消」。
+        // 点完立刻移开光标，避免第二次弹窗按钮 hover 高亮导致匹配不到。
+        if (ctx.Step == Step.CouponDialog)
+        {
+            if (cooling) return;
+            var confirm = Find(screen, TemplateKeys.CouponConfirm, cfg);
+            if (confirm == null) return;
+            Logger.Info($"券弹窗第 {ctx.DialogStep + 1} 次，券确定匹配 {TemplateMatcher.LastBestScore:P0}");
+            await ClickMatchAsync(confirm.Value, cfg, v, ctx, token);
+            NativeInput.MoveTo(v.X + 1, v.Y + 1, v);
+            await Task.Delay(cfg.ResetStepDelayMs, token);
+            Hit(ctx);
+            ctx.DialogStep++;
+            State?.Invoke($"使用增幅券，点第 {ctx.DialogStep} 次「确定」");
+            Logger.Info($"券弹窗 {ctx.DialogStep}/2 已点");
+            if (ctx.DialogStep >= 2)
+            {
+            State?.Invoke("券确定已点完，按 ESC 关闭");
+            await PressEscapeAsync(500, token);
+            await Task.Delay(cfg.ResetStepDelayMs, token);
+            ctx.DialogStep = 0;
+            Logger.Info("券确定已点完，延迟 500ms 按一次 ESC 关闭完成弹窗，回到增幅器场景");
+                ctx.Step = Step.KeyAmplifier;
+            }
+            return;
+        }
+
+        // 1. 增幅二次确认弹窗
+        if (amplifyConfirm != null)
+        {
+            if (cooling) return;
+            await ClickMatchAsync(amplifyConfirm.Value, cfg, v, ctx, token);
+            await Task.Delay(cfg.ResetStepDelayMs, token);
+            Hit(ctx);
+            State?.Invoke("点「确定」继续增幅");
+            // 基准等级在点增幅按钮时已记录好；弹窗这轮 OCR 常被挡住读到 null，
+            // 绝不能用它覆盖已有基准，否则基准被打回 +0，结果判定全乱。
+            if (!ctx.AwaitingResult)
+                ctx.LevelBefore = level ?? ctx.LastLevel;
+            if (ctx.AmplificationStartedAt == null) ctx.AmplificationStartedAt = DateTime.UtcNow;
+            ctx.AwaitingResult = true;
+            ctx.FailChecksDone = 0;
+            ctx.LastFailCheckAt = DateTime.MinValue;
+            if (ctx.ResultDeadline == DateTime.MinValue)
+                ctx.ResultDeadline = DateTime.UtcNow.AddMilliseconds(cfg.ResultTimeoutMs);
+            Logger.Info($"已点增幅确定，开始等待结果（基准 +{ctx.LevelBefore}）");
+            return;
+        }
+
+        // 等待增幅结果：独立于按钮识别。点确定后进入增幅动画，增幅按钮会短暂消失，
+        // 若放在 hasAmplify 分支内，动画期间会整段跳过并落到 default 判「等待界面切换」而停止。
+        if (ctx.AwaitingResult)
+        {
+            if (cooling) return;
+            if (ctx.AmplificationStartedAt == null) ctx.AmplificationStartedAt = DateTime.UtcNow;
+            double waited = (DateTime.UtcNow - ctx.AmplificationStartedAt.Value).TotalMilliseconds;
+
+            // 1) 动画期纯等待：界面数字/公告都还没刷新，此时判任何结果都会拿到旧数据。
+                if (waited < ResultGraceMs)
+                {
+                    State?.Invoke("增幅中，等待动画完成…");
+                    return;
+                }
+
+                // 2) 动画结束后，每 500ms 检测一次「增幅失败」文字，共 6 次（到 8 秒）。
+                //    失败文字只闪现约 2 秒，单次容易错过；连续多次检测命中率远高于读公告栏。
+                if (ctx.FailChecksDone < MaxFailChecks)
+                {
+                    if (DateTime.UtcNow - ctx.LastFailCheckAt >= TimeSpan.FromMilliseconds(FailCheckIntervalMs))
+                    {
+                        ctx.LastFailCheckAt = DateTime.UtcNow;
+                        ctx.FailChecksDone++;
+                        var fail = _templates.ContainsKey(TemplateKeys.AmplifyFail)
+                            ? Find(screen, TemplateKeys.AmplifyFail, cfg.ResetMatchThreshold)
+                            : null;
+                        Logger.Info($"失败文字检测 {ctx.FailChecksDone}/{MaxFailChecks}：{(fail != null ? "命中" : "无")}");
+                        if (fail != null)
+                        {
+                            // 命中失败文字后复核真实等级：若等级反而上升说明是误命中，按成功处理。
+                            await Task.Delay(200, token);
+                            int? realNow = await ReadLevelOnce(cfg, v);
+                            if (realNow.HasValue)
+                            {
+                                ctx.LastLevel = realNow.Value;
+                                ctx.PendingLevel = null;
+                                ctx.PendingCount = 0;
+                            }
+                            Logger.Info($"失败文字命中，等级复核：真实OCR={realNow?.ToString() ?? "无"}，基准=+{ctx.LevelBefore}");
+                            bool success = realNow.HasValue && realNow.Value > ctx.LevelBefore;
+                            int after = success ? realNow!.Value
+                                : realNow.HasValue && realNow.Value < ctx.LevelBefore
+                                    ? realNow.Value
+                                    : Math.Max(0, ctx.LevelBefore - cfg.FailDropEstimate);
+                            await ApplyResultAsync(cfg, ctx, success, after, "失败文字", token);
+                            return;
+                        }
+                    }
+                    State?.Invoke($"增幅中，检测失败文字 {ctx.FailChecksDone}/{MaxFailChecks}…");
+                    return;
+                }
+
+                // 3) 6 次检测都没命中失败文字：用公告栏最后一行兜底。此时已过 8 秒，
+                //    公告栏基本刷新出本次结果，配合「预期 +N」校验可排除旧公告。
+                bool? notice = await ReadNoticeVerdictAsync(cfg, ctx, v);
+                if (notice.HasValue)
+                {
+                    await ApplyResultAsync(cfg, ctx, notice.Value,
+                        notice.Value ? ctx.LevelBefore + 1 : Math.Max(0, ctx.LevelBefore - cfg.FailDropEstimate),
+                        "公告栏兜底", token);
+                    return;
+                }
+
+                // 4) 公告栏也读不到时，等级变化作为最后兜底信号。
+                if (level != null && level.Value != ctx.LevelBefore)
+                {
+                    await ApplyResultAsync(cfg, ctx, level.Value > ctx.LevelBefore,
+                        level.Value, "等级判定", token);
+                    return;
+                }
+                if (DateTime.UtcNow >= ctx.ResultDeadline)
+                {
+                    ctx.AwaitingResult = false;
+                    ctx.AmplificationStartedAt = null;
+                    Miss(ctx, "等待增幅结果", cfg, ctx.LastLevel);
+                }
+                return;
+            }
+
+            // 等待判定期间界面按钮可能消失，不能落到下面的 default 判「等待界面切换」
+            if (hasAmplify)
+            {
+            if (level == null)
+            {
+                // 强化过程有 5~10 秒，期间等级数字会变化/被动画遮挡导致 OCR 读不到；
+                // 给 12 秒宽限持续重试，不累计失败，避免刚开始强化就被判失败停止。
+                if (ctx.LevelWaitSince == null) ctx.LevelWaitSince = DateTime.UtcNow;
+                double waited = (DateTime.UtcNow - ctx.LevelWaitSince.Value).TotalMilliseconds;
+                if (waited < 12000)
+                {
+                    State?.Invoke("等待强化完成，识别等级…");
+                    return;
+                }
+                Miss(ctx, "读取等级", cfg, ctx.LastLevel);
+                return;
+            }
+            ctx.LevelWaitSince = null; // 读到等级，清除宽限计时
+
+            ctx.Step = Step.AmplifyScene;
+            if (level.Value >= cfg.TargetLevel)
+            {
+                await FinishEquip(cfg, ctx, true, level.Value, token);
+                return;
+            }
+
+            if (level.Value < cfg.CouponThresholdLevel)
+            {
+                State?.Invoke($"当前 +{level.Value}，等级偏低，改用增幅券");
+                await PressEscapeAsync(500, token);
+                await Task.Delay(cfg.ResetStepDelayMs, token);
+                ctx.Step = Step.KeyCoupon;
+                ctx.AwaitingResult = false;
+                return;
+            }
+
+            // 达到用券阈值但未达标：点增幅（复用本轮已匹配结果）
+            if (amplifyMatch == null) { Miss(ctx, "增幅按钮", cfg, level.Value); return; }
+            Hit(ctx);
+            ctx.LevelBefore = level.Value;
+            ctx.AmplificationStartedAt = DateTime.UtcNow;
+            ctx.AwaitingResult = true;
+            ctx.ResultDeadline = DateTime.UtcNow.AddMilliseconds(cfg.ResultTimeoutMs);
+            State?.Invoke($"当前 +{level.Value}，点增幅");
+            await ClickMatchAsync(amplifyMatch.Value, cfg, v, ctx, token);
+            return;
+        }
+
+        // 4. 按 5 后出现的「选择装备」按钮
+        if (hasSelectEquip)
+        {
+            if (cooling) return;
+            var match = Find(screen, TemplateKeys.SelectEquip, cfg);
+            if (match == null) { Miss(ctx, "选择装备按钮", cfg, ctx.LastLevel); return; }
+            Hit(ctx);
+            State?.Invoke("点「选择装备」");
+            await ClickMatchAsync(match.Value, cfg, v, ctx, token);
+            await Task.Delay(cfg.ResetStepDelayMs, token);
+            ctx.Step = Step.PickAmplify;
+            return;
+        }
+
+        // 5. 起始就看到装备图标：转入选装备阶段，下一轮由上面的独占逻辑单击
+        if (equips.Count > 0 && ctx.Step == Step.Boot)
+        {
+            ctx.Step = Step.PickAmplify;
             return;
         }
 
@@ -367,6 +586,12 @@ internal sealed class AutomationEngine
     private async Task FinishEquip(AppConfig cfg, RunContext ctx, bool success,
         int level, CancellationToken token)
     {
+        // 券场景里直接换下一件时，选择窗口可能还开着，先按 ESC 关掉再回增幅器
+        if (ctx.Step is Step.PickCoupon or Step.CouponDialog)
+        {
+            NativeInput.Key(NativeMethods.VK_ESCAPE);
+            await Task.Delay(cfg.ResetStepDelayMs, token);
+        }
         if (ctx.CurrentPosition.HasValue) ctx.HandledPositions.Add(ctx.CurrentPosition.Value);
         ctx.ProcessedCount++;
         Progress?.Invoke(ctx.ProcessedCount, ctx.EquipTotal, success ? "完成" : "跳过", level);
@@ -389,10 +614,47 @@ internal sealed class AutomationEngine
         else ctx.Step = Step.KeyAmplifier;
     }
 
+    /// <summary>统一处理一次增幅结果：达标收尾、掉级转券。</summary>
+    private async Task ApplyResultAsync(AppConfig cfg, RunContext ctx, bool success,
+        int levelAfter, string source, CancellationToken token)
+    {
+        ctx.AwaitingResult = false;
+        ctx.AmplificationStartedAt = null;
+        ctx.LevelWaitSince = null;
+        Hit(ctx);
+        string result = success ? "成功" : "失败";
+        Progress?.Invoke(ctx.ProcessedCount + 1, ctx.EquipTotal, result, levelAfter);
+        State?.Invoke($"增幅{result}，当前 +{levelAfter}");
+        Logger.Info($"增幅结果（{source}）：{result}，+{ctx.LevelBefore} → +{levelAfter}");
+        if (success && levelAfter >= cfg.TargetLevel)
+        {
+            Logger.Info($"已达目标 +{cfg.TargetLevel}（{source} +{levelAfter}），本件完成");
+            await FinishEquip(cfg, ctx, true, levelAfter, token);
+            return;
+        }
+        if (levelAfter < cfg.CouponThresholdLevel)
+        {
+            State?.Invoke($"当前 +{levelAfter}，等级偏低，改用增幅券");
+            await PressEscapeAsync(500, token);
+            await Task.Delay(cfg.ResetStepDelayMs, token);
+            ctx.Step = Step.KeyCoupon;
+        }
+    }
+
+    /// <summary>关闭弹窗的 ESC：先等界面稳定再按一次。连按两次会弹出游戏系统菜单，禁止。</summary>
+    private static async Task PressEscapeAsync(int settleMs, CancellationToken token)
+    {
+        await Task.Delay(settleMs, token);
+        NativeInput.Key(NativeMethods.VK_ESCAPE);
+    }
+
     private void Hit(RunContext ctx)
     {
         ctx.MissAction = "";
         ctx.MissStreak = 0;
+        // 只有成功动作才算推进：Miss 不打时间戳，避免两个动作交替 Miss 导致看门狗永远不触发。
+        ctx.LastProgressAt = DateTime.UtcNow;
+        ctx.Recoveries = 0; // 有实质进展后重新计次
     }
 
     private void Miss(RunContext ctx, string action, AppConfig cfg, int level)
@@ -413,10 +675,105 @@ internal sealed class AutomationEngine
 
     private bool CanOcr(AppConfig cfg) => cfg.UseOcr && cfg.LevelW >= 8 && LevelReader.Available;
 
-    private async Task<int?> ReadStableLevelAsync(AppConfig cfg, RunContext ctx, Bitmap screen, Rectangle v)
+    /// <summary>有锚点时按增幅按钮当前位置推算等级区域，否则回退到采集时的绝对坐标。</summary>
+    private Rectangle LevelRectFor(AppConfig cfg, MatchResult? amplifyMatch, Rectangle v)
+    {
+        if (cfg.HasLevelAnchor && amplifyMatch != null &&
+            _templates.TryGetValue(TemplateKeys.Amplify, out var tpl))
+        {
+            // 模板匹配返回的是截图内坐标，等级区域用的是虚拟桌面坐标
+            var center = new Point(amplifyMatch.Value.Center.X + v.X,
+                amplifyMatch.Value.Center.Y + v.Y);
+            return cfg.GetLevelRect(center, tpl.Width);
+        }
+        return cfg.GetLevelRect();
+    }
+
+    private Rectangle NoticeRectFor(AppConfig cfg, MatchResult? amplifyMatch, Rectangle v)
+    {
+        if (cfg.HasNoticeAnchor && amplifyMatch != null &&
+            _templates.TryGetValue(TemplateKeys.Amplify, out var tpl))
+        {
+            var center = new Point(amplifyMatch.Value.Center.X + v.X,
+                amplifyMatch.Value.Center.Y + v.Y);
+            return cfg.GetNoticeRect(center, tpl.Width);
+        }
+        return cfg.GetNoticeRect();
+    }
+
+    /// <summary>
+    /// 从已去空白的公告文本里取最后一条结果的成败。
+    /// OCR 常把「失败」误识为「尖败/失赕/失畋/失败」，把「成功」误识为「成攻/成功」；
+    /// 用关键词正则匹配全部出现位置，取位置最靠后的那条作为最新结果。
+    /// 关键：公告里的「+N」是本次尝试的目标等级（=基准+1）。若 N 与本次基准不符，
+    /// 说明还是上一轮残留的公告，必须拒绝，否则刚点完增幅就会被旧结果误判并关窗。
+    /// </summary>
+    private static bool? ReadLastVerdict(string compact, int? expectedLevel = null)
+    {
+        if (string.IsNullOrEmpty(compact)) return null;
+        // 失败特征：以 失/尖/光 开头且后跟 败/赕/畋/贩/财 等形近字；成功特征：成+功/攻。
+        var fail = Regex.Matches(compact, "[失尖光][败赕畋贩财]");
+        var ok = Regex.Matches(compact, "成[功攻]");
+        Match? last = null;
+        bool isFail = false;
+        if (fail.Count > 0 && (last == null || fail[^1].Index > last.Index)) { last = fail[^1]; isFail = true; }
+        if (ok.Count > 0 && (last == null || ok[^1].Index > last.Index)) { last = ok[^1]; isFail = false; }
+        if (last == null) return null;
+
+        // 取最后一条成败关键词之前最近的一个「+N」，即这条公告的尝试等级
+        string before = last.Index > 0 ? compact[..last.Index] : "";
+        var nums = Regex.Matches(before, @"\+\s*(\d{1,2})");
+        int? announced = null;
+        if (nums.Count > 0 && int.TryParse(nums[^1].Groups[1].Value, out int n)) announced = n;
+        if (expectedLevel.HasValue && announced.HasValue && announced.Value != expectedLevel.Value)
+        {
+            Logger.Info($"公告栏最新一条 +{announced} 与本次预期 +{expectedLevel} 不符（上一条公告），不采信");
+            return null;
+        }
+        Logger.Info($"公告栏判定：+{announced?.ToString() ?? "?"} → {(isFail ? "失败" : "成功")}（预期 +{expectedLevel?.ToString() ?? "?"}）");
+        return !isFail;
+    }
+
+    /// <summary>读取公告栏最后一行，判断成功/失败；只有采集了公告栏区域才生效。</summary>
+    private async Task<bool?> ReadNoticeVerdictAsync(AppConfig cfg, RunContext ctx, Rectangle v)
+    {
+        if (!cfg.UseOcr || cfg.NoticeW < 8 || cfg.NoticeH < 8 || !LevelReader.Available) return null;
+        // 兜底判定最多每秒做一次，避免每轮 OCR 拖慢主流程
+        if (DateTime.UtcNow - (ctx.LastNoticeRead ?? DateTime.MinValue) < TimeSpan.FromMilliseconds(900))
+            return null;
+        // 动画期内不读公告栏：此时它停留着上一轮的公告，极易误判
+        if (ctx.AmplificationStartedAt != null &&
+            DateTime.UtcNow - ctx.AmplificationStartedAt.Value < TimeSpan.FromMilliseconds(ResultGraceMs))
+            return null;
+        ctx.LastNoticeRead = DateTime.UtcNow;
+        try
+        {
+            using var screen = ScreenCapture.Capture();
+            var amplifyMatch = Find(screen, TemplateKeys.Amplify, cfg);
+            if (cfg.HasNoticeAnchor && amplifyMatch == null) return null;
+            using var crop = CropVirtual(screen, v, NoticeRectFor(cfg, amplifyMatch, v));
+            if (crop == null) return null;
+            string? text = await LevelReader.ReadTextAsync(crop);
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            // Windows OCR 会把每字用空格分开，且中文形近字常误识（失败→尖败/失赕/失畋）。
+            // 取最后一条结果：先去掉所有空白，再找最后一次出现的「成功/失败」类关键词。
+            string compact = Regex.Replace(text, @"\s+", "");
+            // 本次期望的目标等级：基准 +1。用它排除上一轮残留的公告。
+            int? expected = ctx.AwaitingResult ? ctx.LevelBefore + 1 : null;
+            bool? verdict = ReadLastVerdict(compact, expected);
+            if (verdict.HasValue) return verdict.Value;
+            Logger.Info($"公告栏最后一段未含本次结果：{compact[^Math.Min(compact.Length, 60)..]}");
+            return null;
+        }
+        catch (Exception ex) { Logger.Error("NoticeVerdict", ex); return null; }
+    }
+
+    private async Task<int?> ReadStableLevelAsync(AppConfig cfg, RunContext ctx, Bitmap screen,
+        Rectangle v, MatchResult? amplifyMatch)
     {
         if (!CanOcr(cfg)) return null;
-        using var crop = CropVirtual(screen, v, cfg.GetLevelRect());
+        if (cfg.HasLevelAnchor && amplifyMatch == null) return null;
+        using var crop = CropVirtual(screen, v, LevelRectFor(cfg, amplifyMatch, v));
         if (crop == null) return null;
         int? read = await LevelReader.ReadAsync(crop);
         if (read == null) return null;
@@ -435,7 +792,25 @@ internal sealed class AutomationEngine
             ctx.PendingLevel = read.Value;
             ctx.PendingCount = 1;
         }
-        return ctx.LastLevel;
+        // 立即用本次 OCR 值判断，不能返回上一轮确认值：进入增幅场景时 LastLevel 还是 0，
+        // 会把 +12 当成 +0 误走券流程。Pending 机制只用于更新日志用的 LastLevel。
+        return read.Value;
+    }
+
+    /// <summary>立即读一次真实等级（单次 OCR，不走"连续 2 次确认"），用于失败后快速判定。</summary>
+    private async Task<int?> ReadLevelOnce(AppConfig cfg, Rectangle v)
+    {
+        if (!CanOcr(cfg)) return null;
+        try
+        {
+            using var screen = ScreenCapture.Capture();
+            var amplifyMatch = Find(screen, TemplateKeys.Amplify, cfg);
+            if (cfg.HasLevelAnchor && amplifyMatch == null) return null;
+            using var crop = CropVirtual(screen, v, LevelRectFor(cfg, amplifyMatch, v));
+            if (crop == null) return null;
+            return await LevelReader.ReadAsync(crop);
+        }
+        catch (Exception ex) { Logger.Error("ReadLevelOnce", ex); return null; }
     }
 
     private MatchResult? Find(Bitmap screen, string key, AppConfig cfg) =>
@@ -448,10 +823,10 @@ internal sealed class AutomationEngine
         catch (Exception ex) { Logger.Error("Match_" + key, ex); return null; }
     }
 
-    private List<MatchResult> FindAllSafe(Bitmap screen, string key, AppConfig cfg)
+    private List<MatchResult> FindAllSafe(Bitmap screen, string key, AppConfig cfg, double? threshold = null)
     {
         if (!_templates.TryGetValue(key, out var tpl)) return new List<MatchResult>();
-        try { return TemplateMatcher.FindAll(screen, tpl, cfg.MatchThreshold); }
+        try { return TemplateMatcher.FindAll(screen, tpl, threshold ?? cfg.MatchThreshold); }
         catch (Exception ex) { Logger.Error("FindAll_" + key, ex); return new List<MatchResult>(); }
     }
 
@@ -465,47 +840,6 @@ internal sealed class AutomationEngine
         if (!NativeInput.Click(false)) Logger.Info("鼠标点击注入失败，请检查权限");
         await Task.Delay(Math.Max(30, cfg.ClickDelayMs / 2), token);
         ctx.CooldownUntil = DateTime.UtcNow.AddMilliseconds(Math.Max(cfg.ClickDelayMs, 150));
-    }
-
-    private async Task WaitDialogSwitchAsync(Point center, AppConfig cfg, CancellationToken token)
-    {
-        var v = ScreenCapture.Bounds;
-        int half = 60;
-        int x0 = Math.Clamp(center.X - half, 0, v.Width - 1);
-        int y0 = Math.Clamp(center.Y - half, 0, v.Height - 1);
-        int w = Math.Min(half * 2, v.Width - x0);
-        int h = Math.Min(half * 2, v.Height - y0);
-        if (w < 8 || h < 8) return;
-
-        using var before = ScreenCapture.Capture();
-        var bGray = ImageUtil.Gray(before);
-        var baseline = new byte[w * h];
-        for (int y = 0; y < h; y++)
-            Array.Copy(bGray.Data, (y0 + y) * bGray.W + x0, baseline, y * w, w);
-
-        var deadline = DateTime.UtcNow.AddMilliseconds(Math.Min(cfg.ResetTimeoutMs, 2500));
-        int polls = 0;
-        while (DateTime.UtcNow < deadline)
-        {
-            token.ThrowIfCancellationRequested();
-            await Task.Delay(120, token);
-            using var after = ScreenCapture.Capture();
-            var aGray = ImageUtil.Gray(after);
-            int changed = 0;
-            for (int y = 0; y < h; y++)
-            {
-                int src = (y0 + y) * aGray.W + x0, dst = y * w;
-                for (int x = 0; x < w; x++)
-                    if (Math.Abs(aGray.Data[src + x] - baseline[dst + x]) > 30) changed++;
-            }
-            polls++;
-            if ((double)changed / baseline.Length > 0.15)
-            {
-                Logger.Info($"弹窗已切换，轮询={polls}");
-                return;
-            }
-        }
-        Logger.Info("弹窗切换等待超时，继续下一步");
     }
 
     private static Bitmap? CropVirtual(Bitmap full, Rectangle v, Rectangle rect)

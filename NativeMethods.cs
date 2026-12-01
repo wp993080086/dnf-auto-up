@@ -22,6 +22,7 @@ internal static class NativeMethods
     public const uint KEYEVENTF_KEYUP = 0x0002;
 
     public const byte VK_ESCAPE = 0x1B;
+    public const byte VK_RETURN = 0x0D;  // 回车
     public const byte VK_0 = 0x30;   // 主键盘数字 0（1=0x31 … 9=0x39）
 
     public const uint INPUT_MOUSE = 0;

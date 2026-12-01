@@ -21,7 +21,9 @@ internal static class AppPaths
     }
 
     public static string ConfigPath => Path.Combine(DataDir, "config.json");
-    public static string LogPath => Path.Combine(DataDir, "error.log");
+    /// <summary>日志目录：运行日志 txt 与诊断日志 error.log 都放这里。</summary>
+    public static string LogDir => Path.Combine(DataDir, "auto-up-logs");
+    public static string LogPath => Path.Combine(LogDir, "error.log");
     public static string TemplateDir => Path.Combine(DataDir, "templates");
 
     /// <summary>采集示例图目录：每项一张，文件名 = 模板 key.png（如 amplify.png）。</summary>

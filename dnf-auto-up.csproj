@@ -10,7 +10,8 @@
     <AssemblyName>自动增幅</AssemblyName>
     <RootNamespace>DnfAutoUp</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <!-- 界面全用硬编码像素坐标；DPI 不感知让 Windows 整体位图缩放，避免字体变大而控件框不变导致文字挤压 -->
+    <ApplicationHighDpiMode>DpiUnaware</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <InvariantGlobalization>true</InvariantGlobalization>
     <Version>1.0.0</Version>
@@ -18,6 +19,12 @@
 
   <ItemGroup>
     <Compile Remove="tests/**/*.cs" />
+  </ItemGroup>
+
+  <!-- 采集示例图：嵌入 EXE，单文件分发，只读不可改；文件名 = 模板 key.png（如 amplify.png） -->
+  <ItemGroup>
+    <EmbeddedResource Include="help-images/*.png" />
+    <EmbeddedResource Include="help-images/query.svg" />
   </ItemGroup>
 
 </Project>

@@ -1,24 +1,19 @@
 namespace DnfAutoUp;
 
-/// <summary>采集示例图预览：只读展示，图片不存在时留空。</summary>
+/// <summary>采集示例图预览：图嵌入 EXE 内置资源，只读展示，使用者无法更改。</summary>
 internal sealed class ImagePreviewForm : Form
 {
     private const int WinW = 588;
     private const int WinH = 500;
 
-    private readonly string _dir;
     private readonly string _fileName;
     private readonly string _title;
 
     private PictureBox? _picture;
-#if DEBUG
-    private Button? _openDir;
-#endif
     private MemoryStream? _imageStream;
 
-    public ImagePreviewForm(string key, string displayName, string dir)
+    public ImagePreviewForm(string key, string displayName)
     {
-        _dir = dir;
         _fileName = key + ".png";
         _title = displayName + " · 采集示例";
 
@@ -58,24 +53,6 @@ internal sealed class ImagePreviewForm : Form
         };
         Controls.Add(_picture);
 
-#if DEBUG
-        _openDir = new Button
-        {
-            Text = "打开图片目录",
-            Location = new Point(14, 458),
-            Size = new Size(120, 28),
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.White,
-            ForeColor = AntStyle.Primary,
-            Cursor = Cursors.Hand
-        };
-        _openDir.FlatAppearance.BorderColor = AntStyle.Border;
-        _openDir.Click += (_, _) => OpenFolder();
-        Controls.Add(_openDir);
-        var dirTip = new ToolTip();
-        dirTip.SetToolTip(_openDir, _dir);
-#endif
-
         var close = new Button
         {
             Text = "关闭",
@@ -95,8 +72,14 @@ internal sealed class ImagePreviewForm : Form
 
     private void LoadImage()
     {
-        string path = Path.Combine(_dir, _fileName);
-        if (!File.Exists(path))
+        // MSBuild 会把目录名 help-images 规范化为 help_images；
+        // 资源名如 DnfAutoUp.help_images.amplify.png，这里只按 key 文件名后缀匹配。
+        string suffix = "." + _fileName;
+        var asm = typeof(ImagePreviewForm).Assembly;
+        string? resource = asm.GetManifestResourceNames()
+            .FirstOrDefault(n => n.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+
+        if (resource == null)
         {
             MarkMissing();
             return;
@@ -104,12 +87,12 @@ internal sealed class ImagePreviewForm : Form
 
         try
         {
-            // 用副本加载，避免锁定文件导致用户无法替换图片；流需与 Image 同生命周期
-            _imageStream = new MemoryStream(File.ReadAllBytes(path));
+            using var stream = asm.GetManifestResourceStream(resource);
+            if (stream == null) { MarkMissing(); return; }
+            _imageStream = new MemoryStream();
+            stream.CopyTo(_imageStream);
+            _imageStream.Position = 0;
             _picture!.Image = Image.FromStream(_imageStream);
-#if DEBUG
-            _openDir!.Visible = false;
-#endif
         }
         catch (Exception)
         {
@@ -120,30 +103,16 @@ internal sealed class ImagePreviewForm : Form
     private void MarkMissing()
     {
         _picture!.Visible = false;
-#if DEBUG
-        _openDir!.Visible = true;
-#endif
-    }
-
-#if DEBUG
-    private void OpenFolder()
-    {
-        try
+        var tip = new Label
         {
-            Directory.CreateDirectory(_dir);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "explorer.exe",
-                Arguments = "\"" + _dir + "\"",
-                UseShellExecute = true
-            });
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, "无法打开目录：" + ex.Message, _title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
+            Text = "暂无示例图",
+            AutoSize = true,
+            Font = AntStyle.GetFont(10f),
+            ForeColor = AntStyle.TextSec,
+            Location = new Point(24, 200)
+        };
+        Controls.Add(tip);
     }
-#endif
 
     protected override void Dispose(bool disposing)
     {

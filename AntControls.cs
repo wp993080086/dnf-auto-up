@@ -1,6 +1,167 @@
 using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace DnfAutoUp;
+
+/// <summary>把 help-images/query.svg 里的路径直接栅格化为 GraphicsPath，供帮助徽标绘制。</summary>
+internal static class SvgHelpIcon
+{
+    private const float ViewBox = 1024f;
+    private static readonly Dictionary<Size, GraphicsPath?> Cache = new();
+
+    public static GraphicsPath? PathFor(Size size)
+    {
+        if (Cache.TryGetValue(size, out var cached)) return cached;
+        var path = Build();
+        if (path != null && size.Width > 0 && size.Height > 0)
+        {
+            using var matrix = new Matrix(size.Width / ViewBox, 0, 0, size.Height / ViewBox, 0, 0);
+            path.Transform(matrix);
+        }
+        Cache[size] = path;
+        return path;
+    }
+
+    private static GraphicsPath? Build()
+    {
+        string? d = LoadPathData();
+        if (string.IsNullOrWhiteSpace(d)) return null;
+        var tokens = Regex.Matches(d, @"[MmLlQqTtCcZz]|[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?")
+            .Select(m => m.Value).ToList();
+        var path = new GraphicsPath(FillMode.Alternate);
+        PointF cur = PointF.Empty, control = PointF.Empty;
+        bool hasControl = false;
+        char cmd = '\0';
+        int i = 0;
+
+        float Num() => float.Parse(tokens[i++], CultureInfo.InvariantCulture);
+        bool IsCmd(string s) => s.Length == 1 && char.IsLetter(s[0]);
+
+        while (i < tokens.Count)
+        {
+            if (IsCmd(tokens[i]))
+            {
+                cmd = tokens[i++][0];
+                if (cmd is 'Z' or 'z')
+                {
+                    path.CloseFigure();
+                    cmd = '\0';
+                    continue;
+                }
+            }
+            if (cmd == '\0') break;
+
+            switch (cmd)
+            {
+                case 'M':
+                case 'm':
+                {
+                    float x = Num(), y = Num();
+                    if (cmd == 'm') { x += cur.X; y += cur.Y; }
+                    cur = new PointF(x, y);
+                    control = cur;
+                    hasControl = false;
+                    cmd = cmd == 'M' ? 'L' : 'l';
+                    break;
+                }
+                case 'L':
+                case 'l':
+                {
+                    float x = Num(), y = Num();
+                    if (cmd == 'l') { x += cur.X; y += cur.Y; }
+                    var end = new PointF(x, y);
+                    path.AddLine(cur, end);
+                    cur = end;
+                    control = cur;
+                    hasControl = false;
+                    break;
+                }
+                case 'Q':
+                case 'q':
+                {
+                    float x1 = Num(), y1 = Num(), x = Num(), y = Num();
+                    if (cmd == 'q') { x1 += cur.X; y1 += cur.Y; x += cur.X; y += cur.Y; }
+                    var c = new PointF(x1, y1);
+                    var end = new PointF(x, y);
+                    AddQuadratic(path, cur, c, end);
+                    cur = end;
+                    control = c;
+                    hasControl = true;
+                    break;
+                }
+                case 'T':
+                case 't':
+                {
+                    float x = Num(), y = Num();
+                    if (cmd == 't') { x += cur.X; y += cur.Y; }
+                    var c = hasControl
+                        ? new PointF(2 * cur.X - control.X, 2 * cur.Y - control.Y)
+                        : cur;
+                    var end = new PointF(x, y);
+                    AddQuadratic(path, cur, c, end);
+                    cur = end;
+                    control = c;
+                    hasControl = true;
+                    break;
+                }
+                case 'C':
+                case 'c':
+                {
+                    float x1 = Num(), y1 = Num(), x2 = Num(), y2 = Num(), x = Num(), y = Num();
+                    if (cmd == 'c')
+                    {
+                        x1 += cur.X; y1 += cur.Y; x2 += cur.X; y2 += cur.Y; x += cur.X; y += cur.Y;
+                    }
+                    var c1 = new PointF(x1, y1);
+                    var c2 = new PointF(x2, y2);
+                    var end = new PointF(x, y);
+                    path.AddBezier(cur, c1, c2, end);
+                    cur = end;
+                    control = c2;
+                    hasControl = true;
+                    break;
+                }
+                default:
+                    // 不认识的指令：跳过它的参数，避免死循环
+                    while (i < tokens.Count && !IsCmd(tokens[i])) i++;
+                    break;
+            }
+        }
+        return path;
+    }
+
+    private static void AddQuadratic(GraphicsPath path, PointF start, PointF control, PointF end)
+    {
+        float k = 2f / 3f;
+        path.AddBezier(start,
+            new PointF(start.X + (control.X - start.X) * k, start.Y + (control.Y - start.Y) * k),
+            new PointF(end.X + (control.X - end.X) * k, end.Y + (control.Y - end.Y) * k),
+            end);
+    }
+
+    private static string? LoadPathData()
+    {
+        try
+        {
+            var asm = typeof(SvgHelpIcon).Assembly;
+            string? resource = asm.GetManifestResourceNames()
+                .FirstOrDefault(n => n.EndsWith("query.svg", StringComparison.OrdinalIgnoreCase));
+            if (resource == null) return null;
+            using var stream = asm.GetManifestResourceStream(resource);
+            if (stream == null) return null;
+            using var reader = new StreamReader(stream);
+            string svg = reader.ReadToEnd();
+            var match = Regex.Match(svg, @"<path[^>]*\bd=""([^""]+)""", RegexOptions.IgnoreCase);
+            return match.Success ? match.Groups[1].Value : null;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("LoadSvgHelpIcon", ex);
+            return null;
+        }
+    }
+}
 
 /// <summary>Ant Design v5 设计变量（常用色值 / 圆角 / 字体），与「键鼠工厂」保持同一套视觉。</summary>
 internal static class AntStyle
@@ -176,10 +337,17 @@ internal sealed class HelpBadge : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Color color = _pressed ? AntStyle.PrimaryHover : _hover ? AntStyle.Primary : AntStyle.TextDisabled;
         using var brush = new SolidBrush(color);
+        var path = SvgHelpIcon.PathFor(new Size(Width, Height));
+        if (path != null)
+        {
+            // SVG 里的问号是镂空子路径，Alternate 填充后直接透出底色
+            g.FillPath(brush, path);
+            return;
+        }
+
+        // 资源缺失时回退到原来的圆形问号
         var r = new Rectangle(0, 0, Width - 1, Height - 1);
         g.FillEllipse(brush, r);
-
-        // 字体来自共享缓存，不能 Dispose，否则后续控件绘制会失败
         var font = AntStyle.GetFont(9f, FontStyle.Bold);
         using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         g.DrawString("?", font, Brushes.White, new RectangleF(0, 0, Width, Height), sf);
