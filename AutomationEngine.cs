@@ -12,10 +12,10 @@ namespace DnfAutoUp;
 internal sealed class AutomationEngine
 {
     // 点确定后先纯等待这么久（增幅动画期）。动画里数字还没刷新，这期间的 OCR 不拿来判定。
-    private const int ResultGraceMs = 5000;
+    private const int ResultGraceMs = 4000;
 
     // 失败文字只闪现约 2 秒。等级和公告都还没更新时，每 500ms 看一次，最多 6 次。
-    // 成功不会干等这 6 次：5 秒后等级变了，或公告已是本次成功，立刻结束。
+    // 成功不会干等这 6 次：4 秒后等级变了，或公告已是本次成功，立刻结束。
     private const int MaxFailChecks = 6;
     private const int FailCheckIntervalMs = 500;
 
@@ -24,8 +24,12 @@ internal sealed class AutomationEngine
     private const int WatchdogMs = 40000;
     private const int MaxRecoveries = 3;
 
-    // 券场景里不可选择的装备图标会变黑，NCC 分数下降；放宽匹配后再靠亮度/彩度过滤
-    private const double CouponEquipThreshold = 0.65;
+    // 券场景里不可选择的装备图标会变黑，NCC 分数下降；放宽匹配后再靠亮度/彩度过滤。
+    // 0.80：日志里点对的图标是 98% 以上，66%～67% 的是误匹配，不能拿去点。
+    private const double CouponEquipThreshold = 0.80;
+
+    // 券确定采集在对话框上。0.70 会把屏幕顶部的相似图案当成按钮（日志里 85% @1788,98）。
+    private const double CouponConfirmMinScore = 0.87;
 
     private readonly Dictionary<string, Bitmap> _templates = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _cts;
@@ -73,6 +77,8 @@ internal sealed class AutomationEngine
         public bool CouponEscSent;
         public bool NeedDialogGap;
         public DateTime DialogGapSince;
+        public Point? LastCouponConfirm;
+        public bool CouponGapLogged;
         public DateTime? CouponWaitSince;
         public Point? LastAmplifyCenter;
         public string MissAction = "";
@@ -158,6 +164,7 @@ internal sealed class AutomationEngine
         try
         {
             State?.Invoke("开始运行，正在识别屏幕…");
+            GameWindow.LockForRun();
             Logger.Info($"启动：装备 {ctx.EquipTotal} 件，目标 +{cfg.TargetLevel}，等级区域" +
                 (cfg.HasLevelAnchor ? "已锚定到增幅按钮" : "未锚定（绝对坐标）"));
 
@@ -181,6 +188,7 @@ internal sealed class AutomationEngine
         }
         finally
         {
+            GameWindow.Unlock();
             foreach (var bmp in _templates.Values) bmp.Dispose();
             _templates.Clear();
         }
@@ -367,31 +375,40 @@ internal sealed class AutomationEngine
         }
 
         // 券流程确定弹窗：两次都是「确定」按钮，必须点满 2 次才允许 ESC。
+        // 第二个弹窗叠在第一个上面，第一颗确定还在。只点新位置，不重复点原来那颗。
         // 必须用专用模板 coupon_confirm——增幅弹窗的确定模板在券弹窗里会误命中「取消」。
         // 点完立刻移开光标，避免第二次弹窗按钮 hover 高亮导致匹配不到。
         if (ctx.Step == Step.CouponDialog)
         {
             if (cooling) return;
-            var confirm = Find(screen, TemplateKeys.CouponConfirm, cfg.ResetMatchThreshold);
-            // 点完一次后，先等旧弹窗消失再点下一次，避免两下打在同一个确定上。
-            if (ctx.NeedDialogGap)
+            var found = FindAllSafe(screen, TemplateKeys.CouponConfirm, cfg, cfg.ResetMatchThreshold);
+            bool oldStillThere = ctx.LastCouponConfirm is Point prev &&
+                found.Any(m => SameConfirm(prev, m.Center));
+            var confirms = found
+                .Where(m => m.Score >= CouponConfirmMinScore && CouponConfirmNearEquip(ctx, m.Center))
+                .ToList();
+            // 已经点过的那颗还在时排除掉。叠上来的新确定在另一处，取消也不在这个列表里。
+            var next = ctx.NeedDialogGap
+                ? confirms.Where(m => ctx.LastCouponConfirm is not Point prevBtn || !SameConfirm(prevBtn, m.Center)).ToList()
+                : confirms;
+            if (ctx.NeedDialogGap && next.Count == 0 && oldStillThere)
             {
-                if (confirm == null)
+                double gap = (Now - ctx.DialogGapSince).TotalMilliseconds;
+                if (gap >= cfg.ResetTimeoutMs && !ctx.CouponGapLogged)
                 {
-                    ctx.NeedDialogGap = false;
-                    ctx.CouponWaitSince = null;
-                    State?.Invoke("等待下一次券确定…");
+                    ctx.CouponGapLogged = true;
+                    Logger.Info($"上一次券确定还在 @{ctx.LastCouponConfirm?.X},{ctx.LastCouponConfirm?.Y}，新的确定还没出现，先不重复点，也不按 ESC");
+                }
+                if (gap >= cfg.ResetTimeoutMs * 3)
+                {
+                    ctx.DialogGapSince = Now;
+                    Miss(ctx, "券确定切换", cfg, ctx.LastLevel);
                     return;
                 }
-                if ((Now - ctx.DialogGapSince).TotalMilliseconds < cfg.ResetTimeoutMs)
-                {
-                    State?.Invoke("等待券弹窗切换…");
-                    return;
-                }
-                Logger.Info("券弹窗未消失，超时后点下一次");
-                ctx.NeedDialogGap = false;
+                State?.Invoke("等待叠加上来的券确定…");
+                return;
             }
-            if (confirm == null)
+            if (next.Count == 0)
             {
                 ctx.CouponWaitSince ??= Now;
                 if ((Now - ctx.CouponWaitSince.Value).TotalMilliseconds >= cfg.ResetTimeoutMs)
@@ -399,18 +416,21 @@ internal sealed class AutomationEngine
                     ctx.CouponWaitSince = null;
                     Miss(ctx, "券确定按钮", cfg, ctx.LastLevel);
                 }
-                else State?.Invoke("等待券确定弹窗…");
+                else State?.Invoke(ctx.DialogStep == 0 ? "等待券确定弹窗…" : "等待下一次券确定…");
                 return;
             }
+            var confirm = next.OrderByDescending(m => m.Score).First();
             ctx.CouponWaitSince = null;
-            Logger.Info($"券弹窗第 {ctx.DialogStep + 1} 次，券确定匹配 {confirm.Value.Score:P0}");
-            await ClickMatchAsync(confirm.Value, cfg, v, ctx, token);
-            MoveOffTarget(v, confirm.Value.Center);
+            Logger.Info($"券弹窗第 {ctx.DialogStep + 1} 次，券确定匹配 {confirm.Score:P0} @{confirm.Center.X},{confirm.Center.Y}");
+            await ClickMatchAsync(confirm, cfg, v, ctx, token);
+            MoveOffTarget(v, confirm.Center);
             await Wait(cfg.ResetStepDelayMs, token);
             Hit(ctx);
+            ctx.LastCouponConfirm = confirm.Center;
             ctx.DialogStep++;
             ctx.NeedDialogGap = ctx.DialogStep < 2;
             ctx.DialogGapSince = Now;
+            ctx.CouponGapLogged = false;
             State?.Invoke($"使用增幅券，点第 {ctx.DialogStep} 次「确定」");
             Logger.Info($"券弹窗 {ctx.DialogStep}/2 已点");
             if (ctx.DialogStep >= 2)
@@ -420,6 +440,7 @@ internal sealed class AutomationEngine
                 await Wait(cfg.ResetStepDelayMs, token);
                 ctx.DialogStep = 0;
                 ctx.NeedDialogGap = false;
+                ctx.LastCouponConfirm = null;
                 Logger.Info("券确定已点完，按一次 ESC 关闭完成弹窗，回到增幅器场景");
                 ctx.Step = Step.KeyAmplifier;
             }
@@ -464,7 +485,7 @@ internal sealed class AutomationEngine
             if (ctx.AmplificationStartedAt == null) ctx.AmplificationStartedAt = Now;
             double waited = (Now - ctx.AmplificationStartedAt.Value).TotalMilliseconds;
 
-            // 动画期纯等待。这期间的等级读数留在 PendingLevel 里，过了 5 秒先清掉再采信。
+            // 动画期纯等待。这期间的等级读数留在 PendingLevel 里，过了 4 秒先清掉再采信。
                 if (waited < ResultGraceMs)
                 {
                     State?.Invoke("增幅中，等待动画完成…");
@@ -480,7 +501,7 @@ internal sealed class AutomationEngine
                 }
 
                 // 等级已经相对基准变了就结束。成功不用再把失败文字的 6 次轮询走完。
-                // 这里的 level 必须是 5 秒之后连续两次相同的读数。
+                // 这里的 level 必须是 4 秒之后连续两次相同的读数。
                 if (level != null && level.Value != ctx.LevelBefore)
                 {
                     Logger.Info($"等级已变化 +{ctx.LevelBefore}→+{level.Value}，不再等待失败文字");
@@ -663,7 +684,9 @@ internal sealed class AutomationEngine
         CancellationToken token)
     {
         if (!_templates.TryGetValue(TemplateKeys.Amplify, out var tpl)) return null;
-        var rough = TemplateMatcher.FindBest(screen, tpl);
+        using var scope = MatchScope.Open(screen);
+        if (scope.Image == null) return null;
+        var rough = scope.Map(TemplateMatcher.FindBest(scope.Image, tpl));
         if (rough == null || rough.Value.Score < 0.55)
         {
             Logger.Info($"增幅按钮未达悬停线，最佳 {TemplateMatcher.LastBestScore:P0}");
@@ -682,7 +705,10 @@ internal sealed class AutomationEngine
         }
 
         // 高亮后颜色通道仍可能差一点。位置已经对上时，用宽松分数放行。
-        var retry = TemplateMatcher.FindBest(again, tpl);
+        using var retryScope = MatchScope.Open(again);
+        var retry = retryScope.Image == null
+            ? null
+            : retryScope.Map(TemplateMatcher.FindBest(retryScope.Image, tpl));
         if (retry != null && retry.Value.Score >= 0.72)
         {
             Logger.Info($"悬停后以宽松分数 {retry.Value.Score:P0} 确认增幅按钮");
@@ -1001,15 +1027,37 @@ internal sealed class AutomationEngine
     private MatchResult? Find(Bitmap screen, string key, double threshold)
     {
         if (!_templates.TryGetValue(key, out var tpl)) return null;
-        try { return TemplateMatcher.Find(screen, tpl, threshold); }
+        try
+        {
+            using var scope = MatchScope.Open(screen);
+            if (scope.Image == null) return null;
+            return scope.Map(TemplateMatcher.Find(scope.Image, tpl, threshold));
+        }
         catch (Exception ex) { Logger.Error("Match_" + key, ex); return null; }
     }
 
     private List<MatchResult> FindAllSafe(Bitmap screen, string key, AppConfig cfg, double? threshold = null)
     {
         if (!_templates.TryGetValue(key, out var tpl)) return new List<MatchResult>();
-        try { return TemplateMatcher.FindAll(screen, tpl, threshold ?? cfg.MatchThreshold); }
+        try
+        {
+            using var scope = MatchScope.Open(screen);
+            if (scope.Image == null) return new List<MatchResult>();
+            return scope.Map(TemplateMatcher.FindAll(scope.Image, tpl, threshold ?? cfg.MatchThreshold));
+        }
         catch (Exception ex) { Logger.Error("FindAll_" + key, ex); return new List<MatchResult>(); }
+    }
+
+    private static bool SameConfirm(Point a, Point b) =>
+        Math.Abs(a.X - b.X) < 48 && Math.Abs(a.Y - b.Y) < 48;
+
+    /// <summary>券确定应该在刚点过的装备附近。屏幕顶部、另一块显示器上的相似图案不算。</summary>
+    private static bool CouponConfirmNearEquip(RunContext ctx, Point center)
+    {
+        if (ctx.CurrentPosition is not Point equip) return true;
+        long dx = center.X - equip.X;
+        long dy = center.Y - equip.Y;
+        return dx * dx + dy * dy <= 800L * 800L;
     }
 
     private async Task ClickMatchAsync(MatchResult match, AppConfig cfg, Rectangle v,

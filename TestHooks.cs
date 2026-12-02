@@ -9,6 +9,9 @@ internal static class TestHooks
     public static DateTime UtcNow { get; set; } = DateTime.UtcNow;
     public static bool OcrAvailable { get; set; } = true;
     public static Rectangle? BoundsOverride { get; set; }
+
+    /// <summary>测试里的游戏窗口。null 表示整张假画面都是窗口；宽或高为 0 表示没找到窗口。</summary>
+    public static Rectangle? GameWindowOverride { get; set; }
     public static Func<Rectangle?, Bitmap>? Capture { get; set; }
     public static Func<int, int, Rectangle, bool>? MoveTo { get; set; }
     public static Func<bool, bool>? Click { get; set; }
@@ -29,6 +32,7 @@ internal static class TestHooks
         Enabled = false;
         OcrAvailable = true;
         BoundsOverride = null;
+        GameWindowOverride = null;
         Capture = null;
         MoveTo = null;
         Click = null;

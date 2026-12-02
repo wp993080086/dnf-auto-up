@@ -176,6 +176,50 @@ public sealed class FlowTests
         sim.Game.AssertOrder("key5", "click-select", "click-equip");
         Assert.False(sim.Game.SystemMenu);
     }
+
+    [Fact]
+    public async Task Coupon_confirm_that_stays_is_not_counted_as_the_second_click()
+    {
+        using var sim = new Sim { Level = 10, Target = 15, KeepCouponConfirm = true };
+        DateTime? firstClick = null;
+        await sim.RunUntil(() =>
+        {
+            if (sim.Game.CouponConfirmClicks >= 1 && firstClick == null)
+                firstClick = TestHooks.UtcNow;
+            return firstClick != null && TestHooks.UtcNow - firstClick.Value >= TimeSpan.FromSeconds(8);
+        });
+        Assert.Equal(1, sim.Game.CouponConfirmClicks);
+        Assert.Equal(1, sim.Game.EscCount);
+        Assert.False(sim.Game.SystemMenu, sim.Game.Trace());
+    }
+
+    [Fact]
+    public async Task Select_button_outside_the_game_window_is_not_clicked()
+    {
+        using var sim = new Sim { Level = 12, Target = 15, MaxMissStreak = 1, GameWindow = new Rectangle(0, 0, 16, 16) };
+        var done = await sim.RunUntilFinished();
+        Assert.False(done.Ok, sim.Game.Trace());
+        Assert.Contains("选择装备按钮", done.Message);
+        Assert.Equal(0, sim.Game.Count("click-select"));
+        Assert.False(sim.Game.SystemMenu);
+    }
+
+    [Fact]
+    public async Task Button_inside_a_shifted_window_is_clicked_and_outside_decoy_is_not()
+    {
+        // 选择装备在 (40,180)，装备图标在 (360,70)。窗口不从原点开始，左上角另放一颗同款按钮。
+        using var sim = new Sim
+        {
+            Level = 15,
+            Target = 15,
+            GameWindow = new Rectangle(30, 40, 450, 220)
+        };
+        sim.Game.SelectDecoyAtOrigin = true;
+        var done = await sim.RunUntilFinished();
+        Assert.True(done.Ok, done.Message + " | " + sim.Game.Trace());
+        Assert.DoesNotContain(sim.Game.Actions, a => a.StartsWith("click-unknown", StringComparison.Ordinal));
+        sim.Game.AssertOrder("key5", "click-select", "click-equip");
+    }
 }
 
 /// <summary>按 docs/flow.md 搭的假界面。模板是可重复的色块，匹配走真实的 TemplateMatcher。</summary>
@@ -188,8 +232,10 @@ public sealed class Sim : IDisposable
     public int LevelOnCoupon { get; init; } = -1;
     public bool ShowFailText { get; init; }
     public bool KeepConfirmVisible { get; init; }
+    public bool KeepCouponConfirm { get; init; }
     public bool NeverShowConfirm { get; init; }
     public int SelectDelayCaptures { get; init; }
+    public Rectangle? GameWindow { get; init; }
     public int ResultTimeoutMs { get; init; } = 20000;
     public int MaxMissStreak { get; init; } = 3;
 
@@ -251,6 +297,7 @@ public sealed class Sim : IDisposable
         Game.LevelOnCoupon = LevelOnCoupon;
         Game.ShowFailText = ShowFailText;
         Game.KeepConfirmVisible = KeepConfirmVisible;
+        Game.KeepCouponConfirm = KeepCouponConfirm;
         Game.NeverShowConfirm = NeverShowConfirm;
         Game.SelectDelayCaptures = SelectDelayCaptures;
 
@@ -259,6 +306,7 @@ public sealed class Sim : IDisposable
         TestHooks.OcrAvailable = true;
         TestHooks.UtcNow = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc);
         TestHooks.BoundsOverride = new Rectangle(0, 0, FakeGame.Width, FakeGame.Height);
+        TestHooks.GameWindowOverride = GameWindow;
         TestHooks.Capture = _ => Game.Capture();
         TestHooks.MoveTo = (x, y, _) => { Game.SetCursor(x, y); return true; };
         TestHooks.Click = _ => { Game.OnClick(); return true; };
@@ -308,6 +356,7 @@ public sealed class FakeGame : IDisposable
     private int _hideFrames;
     private bool _reshowCoupon;
     private int _couponStage;
+    private bool _secondCoupon;
     private int _selectDelay;
     private bool _couponMode;
     private int _cursorX;
@@ -318,8 +367,10 @@ public sealed class FakeGame : IDisposable
     public int LevelOnCoupon { get; set; } = -1;
     public bool ShowFailText { get; set; }
     public bool KeepConfirmVisible { get; set; }
+    public bool KeepCouponConfirm { get; set; }
     public bool NeverShowConfirm { get; set; }
     public int SelectDelayCaptures { get; set; }
+    public bool SelectDecoyAtOrigin { get; set; }
 
     public bool ShowSelect { get; set; }
     public bool ShowAmplify { get; set; }
@@ -443,6 +494,7 @@ public sealed class FakeGame : IDisposable
                 ShowAmplify = false;
                 ShowAmplifyConfirm = false;
                 ShowCouponConfirm = false;
+                _secondCoupon = false;
                 ShowResultPopup = false;
                 ShowFail = false;
                 if (SelectDelayCaptures > 0)
@@ -461,6 +513,7 @@ public sealed class FakeGame : IDisposable
                 ShowAmplifyConfirm = false;
                 ShowFail = false;
                 ShowResultPopup = false;
+                _secondCoupon = false;
                 InventoryOpen = true;
             }
         }
@@ -507,22 +560,27 @@ public sealed class FakeGame : IDisposable
                 if (LevelAfterResult >= 0) Level = LevelAfterResult;
                 return;
             }
-            if (ShowCouponConfirm && Hit(TemplateKeys.CouponConfirm))
+            if (_secondCoupon && HitRect(SecondCoupon))
             {
                 _actions.Add("click-coupon");
                 CouponConfirmClicks++;
                 ShowCouponConfirm = false;
+                _secondCoupon = false;
+                _couponStage = 3;
+                ShowResultPopup = true;
+                return;
+            }
+            if (ShowCouponConfirm && Hit(TemplateKeys.CouponConfirm))
+            {
+                _actions.Add("click-coupon");
+                CouponConfirmClicks++;
+                if (KeepCouponConfirm) return;
+                // 第二个确定叠在第一个上面，第一颗还留在画面上。
                 if (_couponStage == 1)
                 {
                     _couponStage = 2;
-                    _hideFrames = 1;
-                    _reshowCoupon = true;
-                }
-                else
-                {
-                    _couponStage = 3;
-                    ShowResultPopup = true;
-                    _reshowCoupon = false;
+                    _secondCoupon = true;
+                    return;
                 }
                 return;
             }
@@ -547,6 +605,7 @@ public sealed class FakeGame : IDisposable
             bool couponDone = ShowResultPopup;
             ShowSelect = ShowAmplify = InventoryOpen = ShowAmplifyConfirm = false;
             ShowCouponConfirm = ShowResultPopup = ShowFail = false;
+            _secondCoupon = false;
             _couponMode = false;
             if (couponDone && LevelOnCoupon >= 0) Level = LevelOnCoupon;
         }
@@ -568,20 +627,29 @@ public sealed class FakeGame : IDisposable
         var bmp = new Bitmap(Width, Height, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);
         g.Clear(Color.FromArgb(255, 18, 18, 22));
-        if (ShowSelect) Stamp(g, TemplateKeys.SelectEquip);
+        if (ShowSelect)
+        {
+            Stamp(g, TemplateKeys.SelectEquip);
+            if (SelectDecoyAtOrigin)
+                g.DrawImage(_patterns[TemplateKeys.SelectEquip], 0, 0);
+        }
         if (ShowAmplify) Stamp(g, TemplateKeys.Amplify);
         if (InventoryOpen || DecoyEquip) Stamp(g, TemplateKeys.Equip);
         if (ShowAmplifyConfirm) Stamp(g, TemplateKeys.AmplifyConfirm);
         if (ShowCouponConfirm) Stamp(g, TemplateKeys.CouponConfirm);
+        if (_secondCoupon) g.DrawImage(_patterns[TemplateKeys.CouponConfirm], SecondCoupon.Location);
         if (ShowFail) Stamp(g, TemplateKeys.AmplifyFail);
         return bmp;
     }
 
     private void Stamp(Graphics g, string key) => g.DrawImage(_patterns[key], _rects[key].Location);
 
-    private bool Hit(string key)
+    private static readonly Rectangle SecondCoupon = new(80, 110, Tw, Th);
+
+    private bool Hit(string key) => HitRect(_rects[key]);
+
+    private bool HitRect(Rectangle rect)
     {
-        var rect = _rects[key];
         rect.Inflate(6, 6);
         return rect.Contains(_cursorX, _cursorY);
     }

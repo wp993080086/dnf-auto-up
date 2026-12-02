@@ -171,7 +171,13 @@ public partial class MainForm : Form
             using var tpl = new Bitmap(path);
             var v = ScreenCapture.Bounds;
             using var screen = ScreenCapture.Capture();
-            var match = TemplateMatcher.Find(screen, tpl, _config.MatchThreshold);
+            using var scope = MatchScope.Open(screen);
+            if (scope.Image == null)
+            {
+                Logger.Info($"锚定{label}：没找到游戏窗口，暂用绝对坐标");
+                return false;
+            }
+            var match = scope.Map(TemplateMatcher.Find(scope.Image, tpl, _config.MatchThreshold));
             if (match == null)
             {
                 Logger.Info($"锚定{label}：未匹配到增幅按钮（最佳 {TemplateMatcher.LastBestScore:P0}），暂用绝对坐标");
