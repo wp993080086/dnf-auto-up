@@ -147,14 +147,26 @@ public partial class MainForm : Form
             _config.SetNoticeRect(rect);
             TryAnchorRegion(rect, "公告栏区域", false);
         }
+        else if (key is TemplateKeys.AmplifyConfirm or TemplateKeys.CouponConfirm)
+        {
+            var window = GameWindow.ClientArea();
+            _config.RememberSpot(key, rect, window);
+            int cx = rect.X + rect.Width / 2;
+            int cy = rect.Y + rect.Height / 2;
+            Logger.Info($"记下「{TemplateKeys.NameOf(key)}」中心 ({cx},{cy})" +
+                (window is Rectangle win ? $"，相对窗口 ({win.X},{win.Y})" : "，采集时没找到游戏窗口，用绝对坐标"));
+        }
         UpdateTemplateStatus();
         SaveConfig();
         bool area = key is TemplateKeys.Level or TemplateKeys.Notice;
         bool anchored = key == TemplateKeys.Level ? _config.HasLevelAnchor : _config.HasNoticeAnchor;
+        string where = key is TemplateKeys.AmplifyConfirm or TemplateKeys.CouponConfirm
+            ? $"，位置 ({rect.X + rect.Width / 2},{rect.Y + rect.Height / 2})"
+            : "";
         UpdateStatus($"已采集「{TemplateKeys.NameOf(key)}」" +
             (area
                 ? $"，区域 {rect.Width}x{rect.Height}" + (anchored ? "，已锚定增幅按钮" : "，未锚定（用绝对坐标）")
-                : ""));
+                : where));
     }
 
     /// <summary>采集区域时在同一屏找增幅按钮，记录相对偏移；失败则保留绝对坐标。</summary>
@@ -225,6 +237,7 @@ public partial class MainForm : Form
                 _config.ClearLevelAnchor();
                 _config.ClearNoticeAnchor();
             }
+            _config.ForgetSpot(key);
         }
         catch (Exception ex)
         {

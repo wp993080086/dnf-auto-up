@@ -96,6 +96,36 @@ internal static class TemplateKeys
         All.FirstOrDefault(t => t.Key == key).Name ?? key;
 }
 
+/// <summary>采集按钮时的屏幕位置。运行时按游戏窗口的移动量平移，只在这块附近认这颗按钮。</summary>
+internal sealed class CapturedSpot
+{
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int W { get; set; }
+    public int H { get; set; }
+    public bool HasWindow { get; set; }
+    public int OriginX { get; set; }
+    public int OriginY { get; set; }
+
+    /// <summary>采集时的按钮中心。窗口还在时，跟着窗口客户区一起挪。</summary>
+    public Point ExpectedCenter(Rectangle? window)
+    {
+        int cx = X + W / 2;
+        int cy = Y + H / 2;
+        if (HasWindow && window is Rectangle area)
+            return new Point(area.X + (cx - OriginX), area.Y + (cy - OriginY));
+        return new Point(cx, cy);
+    }
+
+    public static bool Within(Point a, Point b, int radius)
+    {
+        long dx = a.X - b.X;
+        long dy = a.Y - b.Y;
+        long r = radius;
+        return dx * dx + dy * dy <= r * r;
+    }
+}
+
 internal class AppConfig
 {
     public string? ConfigVersion { get; set; }
@@ -216,6 +246,36 @@ internal class AppConfig
     /// <summary>券确定、失败文字用的更宽阈值（比主阈值宽松）。</summary>
     public double ResetMatchThreshold { get; set; } = Limits.ResetThresholdDefault;
 
+    /// <summary>增幅确定、券确定采集时的屏幕位置。键是模板名。</summary>
+    public Dictionary<string, CapturedSpot> ButtonSpots { get; set; } = new();
+
+    public void RememberSpot(string key, Rectangle rect, Rectangle? window)
+    {
+        ButtonSpots ??= new();
+        ButtonSpots[key] = new CapturedSpot
+        {
+            X = rect.X,
+            Y = rect.Y,
+            W = rect.Width,
+            H = rect.Height,
+            HasWindow = window.HasValue,
+            OriginX = window?.X ?? 0,
+            OriginY = window?.Y ?? 0
+        };
+    }
+
+    public void ForgetSpot(string key) => ButtonSpots?.Remove(key);
+
+    /// <summary>这颗按钮现在应该出现的中心。没采集过位置时返回 false。</summary>
+    public bool TryExpectedCenter(string key, Rectangle? window, out Point center)
+    {
+        center = default;
+        if (ButtonSpots == null || !ButtonSpots.TryGetValue(key, out var spot) || spot.W < 4 || spot.H < 4)
+            return false;
+        center = spot.ExpectedCenter(window);
+        return true;
+    }
+
     /// <summary>两次注入之间的间隔，避免游戏没跟上。</summary>
     public int ClickDelayMs { get; set; } = 180;
 
@@ -331,6 +391,7 @@ internal static class ConfigManager
         cfg.CouponThresholdLevel = Clamp(cfg.CouponThresholdLevel,
             Limits.CouponThresholdMin, Limits.CouponThresholdMax, Limits.CouponThresholdDefault);
         cfg.MaxMissStreak = Clamp(cfg.MaxMissStreak, Limits.MissStreakMin, Limits.MissStreakMax, Limits.MissStreakDefault);
+        cfg.ButtonSpots ??= new();
         if (cfg.LevelW < 8 || cfg.LevelH < 8 || cfg.LevelW > 2000 || cfg.LevelH > 2000)
         {
             cfg.LevelX = cfg.LevelY = cfg.LevelW = cfg.LevelH = 0;

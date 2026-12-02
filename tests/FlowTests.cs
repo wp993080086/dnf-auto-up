@@ -11,6 +11,36 @@ public sealed class FlowCollection;
 public sealed class FlowTests
 {
     [Fact]
+    public void Captured_button_spot_moves_with_the_game_window()
+    {
+        var spot = new CapturedSpot
+        {
+            X = 812, Y = 537, W = 88, H = 42,
+            HasWindow = true, OriginX = 258, OriginY = 69
+        };
+        var moved = spot.ExpectedCenter(new Rectangle(300, 80, 1280, 800));
+        Assert.Equal(300 + (856 - 258), moved.X);
+        Assert.Equal(80 + (558 - 69), moved.Y);
+        Assert.True(CapturedSpot.Within(new Point(857, 593), new Point(856, 558), 120));
+        Assert.False(CapturedSpot.Within(new Point(1788, 98), new Point(856, 558), 240));
+    }
+
+    [Fact]
+    public void Truncated_success_level_keeps_the_tens_digit()
+    {
+        Assert.Equal(13, AutomationEngine.AdjustTruncatedLevel(12, 3));
+        Assert.Equal(12, AutomationEngine.AdjustTruncatedLevel(13, 2));
+        Assert.Equal(13, AutomationEngine.AdjustTruncatedLevel(13, 3));
+        Assert.Equal(12, AutomationEngine.AdjustTruncatedLevel(12, 2));
+        Assert.Equal(11, AutomationEngine.AdjustTruncatedLevel(12, 1));
+        Assert.Equal(11, AutomationEngine.AdjustTruncatedLevel(12, 11));
+        Assert.Equal(10, AutomationEngine.AdjustTruncatedLevel(11, 10));
+        Assert.Equal(9, AutomationEngine.AdjustTruncatedLevel(10, 9));
+        Assert.Equal(3, AutomationEngine.AdjustTruncatedLevel(4, 3));
+        Assert.Null(AutomationEngine.AdjustTruncatedLevel(13, 5));
+    }
+
+    [Fact]
     public void Parse_reads_plus_level_before_other_numbers()
     {
         Assert.Equal(12, LevelReader.Parse("+12 XXX武器"));

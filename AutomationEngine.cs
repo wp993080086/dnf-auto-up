@@ -28,6 +28,12 @@ internal sealed class AutomationEngine
     // 0.80：日志里点对的图标是 98% 以上，66%～67% 的是误匹配，不能拿去点。
     private const double CouponEquipThreshold = 0.80;
 
+    // 采集位置附近才认这颗按钮。增幅确定、第一颗券确定用 120；叠上来的第二颗在旁边，放宽到 240。
+    // 靠近采集位置时 80% 就够，用来接住第二颗确定那种 84%～85% 的匹配。
+    private const int SpotRadius = 120;
+    private const int StackRadius = 240;
+    private const double SpotMinScore = 0.80;
+
     // 券确定采集在对话框上。0.70 会把屏幕顶部的相似图案当成按钮（日志里 85% @1788,98）。
     private const double CouponConfirmMinScore = 0.87;
 
@@ -255,7 +261,7 @@ internal sealed class AutomationEngine
         bool pickingEquip = ctx.Step == Step.PickAmplify || ctx.Step == Step.PickCoupon;
         bool couponPick = ctx.Step == Step.PickCoupon;
 
-        var amplifyConfirm = Find(screen, TemplateKeys.AmplifyConfirm, cfg);
+        var amplifyConfirm = FindNearSpot(screen, TemplateKeys.AmplifyConfirm, cfg, v, SpotRadius, SpotMinScore);
         var amplifyMatch = Find(screen, TemplateKeys.Amplify, cfg);
         bool hasAmplify = amplifyMatch != null;
         bool hasSelectEquip = Find(screen, TemplateKeys.SelectEquip, cfg) != null;
@@ -384,8 +390,9 @@ internal sealed class AutomationEngine
             var found = FindAllSafe(screen, TemplateKeys.CouponConfirm, cfg, cfg.ResetMatchThreshold);
             bool oldStillThere = ctx.LastCouponConfirm is Point prev &&
                 found.Any(m => SameConfirm(prev, m.Center));
+            bool hasSpot = cfg.TryExpectedCenter(TemplateKeys.CouponConfirm, GameWindow.ClientArea(), out var couponAt);
             var confirms = found
-                .Where(m => m.Score >= CouponConfirmMinScore && CouponConfirmNearEquip(ctx, m.Center))
+                .Where(m => CouponConfirmAccepted(cfg, ctx, v, m, hasSpot, couponAt))
                 .ToList();
             // 已经点过的那颗还在时排除掉。叠上来的新确定在另一处，取消也不在这个列表里。
             var next = ctx.NeedDialogGap
@@ -458,6 +465,7 @@ internal sealed class AutomationEngine
                 await Wait(cfg.ResetStepDelayMs, token);
                 Hit(ctx);
                 ctx.ConfirmClicked = true;
+                Logger.Info($"增幅确定匹配 {amplifyConfirm.Value.Score:P0} @{v.X + amplifyConfirm.Value.Center.X},{v.Y + amplifyConfirm.Value.Center.Y}");
                 ctx.AmplificationStartedAt = Now;
                 ctx.FailChecksDone = 0;
                 ctx.ResultOcrFresh = false;
@@ -502,12 +510,16 @@ internal sealed class AutomationEngine
 
                 // 等级已经相对基准变了就结束。成功不用再把失败文字的 6 次轮询走完。
                 // 这里的 level 必须是 4 秒之后连续两次相同的读数。
-                if (level != null && level.Value != ctx.LevelBefore)
+                if (level != null)
                 {
-                    Logger.Info($"等级已变化 +{ctx.LevelBefore}→+{level.Value}，不再等待失败文字");
-                    await ApplyResultAsync(cfg, ctx, level.Value > ctx.LevelBefore,
-                        level.Value, "等级判定", token);
-                    return;
+                    int? shown = AdjustTruncatedLevel(ctx.LevelBefore, level.Value);
+                    if (shown is int value && value != ctx.LevelBefore)
+                    {
+                        Logger.Info($"等级已变化 +{ctx.LevelBefore}→+{value}，不再等待失败文字");
+                        await ApplyResultAsync(cfg, ctx, value > ctx.LevelBefore,
+                            value, "等级判定", token);
+                        return;
+                    }
                 }
 
                 // 公告先出「成功」也可以结束。失败不在这里收，掉级级数要以等级为准，
@@ -537,17 +549,20 @@ internal sealed class AutomationEngine
                             await Wait(200, token);
                             int? realNow = await ReadLevelOnce(cfg, ctx, v);
                             Logger.Info($"失败文字命中，等级复核：真实OCR={realNow?.ToString() ?? "无"}，基准=+{ctx.LevelBefore}");
-                            if (!realNow.HasValue || realNow.Value == ctx.LevelBefore)
+                            int? shown = realNow.HasValue
+                                ? AdjustTruncatedLevel(ctx.LevelBefore, realNow.Value)
+                                : null;
+                            if (!shown.HasValue || shown.Value == ctx.LevelBefore)
                             {
                                 Logger.Info("失败文字命中但等级未变化，继续等待");
                             }
                             else
                             {
-                                ctx.LastLevel = realNow.Value;
-                                ctx.PendingLevel = realNow.Value;
+                                ctx.LastLevel = shown.Value;
+                                ctx.PendingLevel = shown.Value;
                                 ctx.PendingCount = 2;
-                                bool success = realNow.Value > ctx.LevelBefore;
-                                await ApplyResultAsync(cfg, ctx, success, realNow.Value, "失败文字", token);
+                                bool success = shown.Value > ctx.LevelBefore;
+                                await ApplyResultAsync(cfg, ctx, success, shown.Value, "失败文字", token);
                                 return;
                             }
                         }
@@ -901,6 +916,31 @@ internal sealed class AutomationEngine
     /// 关键：公告里的「+N」是本次尝试的目标等级（=基准+1）。若 N 与本次基准不符，
     /// 说明还是上一轮残留的公告，必须拒绝，否则刚点完增幅就会被旧结果误判并关窗。
     /// </summary>
+    /// <summary>
+    /// 十位被 OCR 吃掉时，+12 会变成 2，+13 会变成 3。
+    /// 一次增幅只可能升 1、保持、或掉 1，个位能对上这三档里的两位数时就补回十位。
+    /// 对不上就返回 null，调用方这次不采用，避免把 +2 当成真实掉级去按券。
+    /// 读到的完整数字（+11、+12）原样返回。基准还在个位数时也不改。
+    /// </summary>
+    internal static int? AdjustTruncatedLevel(int levelBefore, int read)
+    {
+        if (read >= 10 || levelBefore < 9) return read;
+        int up = levelBefore + 1;
+        int down = levelBefore - 1;
+        int? repaired = null;
+        if (up <= Limits.LevelMax && read == up % 10) repaired = up;
+        else if (read == levelBefore % 10) repaired = levelBefore;
+        else if (down >= 0 && read == down % 10 && (down >= 10 || read == down)) repaired = down;
+        if (repaired == null)
+        {
+            Logger.Info($"OCR +{read} 对不上基准 +{levelBefore} 附近的等级，这次不采用");
+            return null;
+        }
+        if (repaired.Value != read)
+            Logger.Info($"OCR +{read} 是 +{repaired.Value} 丢掉了十位，按 +{repaired.Value} 采用");
+        return repaired;
+    }
+
     internal static bool? ReadLastVerdict(string compact, int? expectedLevel = null)
     {
         if (string.IsNullOrEmpty(compact)) return null;
@@ -977,10 +1017,23 @@ internal sealed class AutomationEngine
             ctx.PendingLevel = read.Value;
             ctx.PendingCount = 1;
         }
-        // 连续两次相同才采信。单次误读（+12 看成 +1）会直接 ESC 去按券。
+        // 连续两次相同才采信。单次误读（+12 看成 2）会直接 ESC 去按券。
         if (ctx.PendingCount < 2) return null;
-        ctx.LastLevel = read.Value;
-        return read.Value;
+        int anchor = ctx.AwaitingResult ? ctx.LevelBefore : ctx.LastLevel;
+        int adopted = read.Value;
+        if (anchor >= 9)
+        {
+            int? repaired = AdjustTruncatedLevel(anchor, adopted);
+            if (repaired == null)
+            {
+                ctx.PendingLevel = null;
+                ctx.PendingCount = 0;
+                return null;
+            }
+            adopted = repaired.Value;
+        }
+        ctx.LastLevel = adopted;
+        return adopted;
     }
 
     /// <summary>立即读一次真实等级（单次 OCR，不走"连续 2 次确认"），用于失败后快速判定。</summary>
@@ -1050,6 +1103,46 @@ internal sealed class AutomationEngine
 
     private static bool SameConfirm(Point a, Point b) =>
         Math.Abs(a.X - b.X) < 48 && Math.Abs(a.Y - b.Y) < 48;
+
+    /// <summary>
+    /// 有采集位置时，只认那一块附近：第一颗在 120 像素内，叠上来的第二颗在 240 像素内，80% 即可。
+    /// 没采集位置时仍要求 87%，并且离刚点的装备不要太远。
+    /// </summary>
+    private static bool CouponConfirmAccepted(AppConfig cfg, RunContext ctx, Rectangle v, MatchResult match,
+        bool hasSpot, Point expected)
+    {
+        var abs = new Point(v.X + match.Center.X, v.Y + match.Center.Y);
+        if (!hasSpot)
+            return match.Score >= CouponConfirmMinScore && CouponConfirmNearEquip(ctx, match.Center);
+        int radius = ctx.NeedDialogGap ? StackRadius : SpotRadius;
+        return match.Score >= SpotMinScore && CapturedSpot.Within(abs, expected, radius);
+    }
+
+    /// <summary>只采纳采集位置附近、达到最低分的匹配。没有采集位置时退回原来的阈值。</summary>
+    private MatchResult? FindNearSpot(Bitmap screen, string key, AppConfig cfg, Rectangle v, int radius, double minScore)
+    {
+        bool hasSpot = cfg.TryExpectedCenter(key, GameWindow.ClientArea(), out var expected);
+        if (!hasSpot) return Find(screen, key, cfg);
+
+        var found = FindAllSafe(screen, key, cfg, minScore);
+        MatchResult? best = null;
+        long bestDist = long.MaxValue;
+        foreach (var match in found)
+        {
+            if (match.Score < minScore) continue;
+            var abs = new Point(v.X + match.Center.X, v.Y + match.Center.Y);
+            if (!CapturedSpot.Within(abs, expected, radius)) continue;
+            long dx = abs.X - expected.X;
+            long dy = abs.Y - expected.Y;
+            long dist = dx * dx + dy * dy;
+            if (best == null || dist < bestDist || (dist == bestDist && match.Score > best.Value.Score))
+            {
+                best = match;
+                bestDist = dist;
+            }
+        }
+        return best;
+    }
 
     /// <summary>券确定应该在刚点过的装备附近。屏幕顶部、另一块显示器上的相似图案不算。</summary>
     private static bool CouponConfirmNearEquip(RunContext ctx, Point center)
