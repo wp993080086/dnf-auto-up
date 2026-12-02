@@ -168,6 +168,23 @@ internal static class TemplateMatcher
     }
 
     /// <summary>
+    /// 返回灰度最佳位置，即使低于正式阈值。
+    /// 按钮未高亮时正式匹配会失败，调用方可以把鼠标移过去再确认。
+    /// </summary>
+    public static MatchResult? FindBest(Bitmap screen, Bitmap template)
+    {
+        if (screen.Width <= 0 || screen.Height <= 0 || template.Width < 4 || template.Height < 4)
+            return null;
+        if (template.Width > screen.Width || template.Height > screen.Height)
+            return null;
+
+        var found = FindOnImage(ImageUtil.Gray(screen), ImageUtil.Gray(template), 0.55,
+            out double best, keepBelowThreshold: true);
+        LastBestScore = Math.Max(best, found?.Score ?? -1);
+        return found;
+    }
+
+    /// <summary>
     /// 找出模板在屏幕上的所有匹配（NMS 去重），按 X 升序、同列按 Y 升序返回。
     /// 用于从左到右定位多件装备；单通道灰度 NCC + 颜色佐证，避免把同一图标重复算作多件。
     /// </summary>
@@ -293,7 +310,8 @@ internal static class TemplateMatcher
     }
 
     /// <summary>单张灰度图的粗定位 + 原图精修，返回匹配结果与最高分。</summary>
-    private static MatchResult? FindOnImage(GrayImage sg, GrayImage tg, double threshold, out double bestScore)
+    private static MatchResult? FindOnImage(GrayImage sg, GrayImage tg, double threshold, out double bestScore,
+        bool keepBelowThreshold = false)
     {
         bestScore = -1;
         int scale = Math.Clamp(Math.Min(tg.W, tg.H) / 8, 1, 4);
@@ -317,7 +335,8 @@ internal static class TemplateMatcher
             }
         }
         bestScore = best;
-        if (best < Math.Max(0.50, threshold - 0.12)) return null;
+        double coarseCut = keepBelowThreshold ? 0.40 : Math.Max(0.50, threshold - 0.12);
+        if (best < coarseCut) return null;
 
         var (fSum, fSq) = Integral(sg);
         var fullStats = Stats(tg);
@@ -338,7 +357,8 @@ internal static class TemplateMatcher
             }
         }
         if (fullBest > bestScore) bestScore = fullBest;
-        if (fullBest < threshold) return null;
+        if (fullBest < -1) return null;
+        if (!keepBelowThreshold && fullBest < threshold) return null;
         return new MatchResult(fullBest, new Point(fx + tg.W / 2, fy + tg.H / 2));
     }
 

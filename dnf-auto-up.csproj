@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <Compile Remove="tests/**/*.cs" />
+    <InternalsVisibleTo Include="DnfAutoUp.Tests" />
   </ItemGroup>
 
   <!-- 采集示例图：嵌入 EXE，单文件分发，只读不可改；文件名 = 模板 key.png（如 amplify.png） -->

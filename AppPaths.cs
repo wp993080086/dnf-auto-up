@@ -8,6 +8,13 @@ internal static class AppPaths
 
     private static string? _dir;
 
+    /// <summary>测试把数据目录指到临时文件夹，避免碰到真实配置和模板。</summary>
+    internal static void UseDataDir(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        _dir = dir;
+    }
+
     public static string DataDir
     {
         get

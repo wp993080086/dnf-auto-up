@@ -148,6 +148,8 @@ internal static class NativeInput
 
     public static bool MoveTo(int x, int y, Rectangle virtualScreen)
     {
+        if (TestHooks.Enabled && TestHooks.MoveTo != null)
+            return TestHooks.MoveTo(x, y, virtualScreen);
         var (nx, ny) = NormalizePointer(x, y, virtualScreen);
         return SendMouse(NativeMethods.MOUSEEVENTF_MOVE | NativeMethods.MOUSEEVENTF_ABSOLUTE |
                          NativeMethods.MOUSEEVENTF_VIRTUALDESK, nx, ny);
@@ -156,6 +158,8 @@ internal static class NativeInput
     /// <summary>在当前光标处按下并抬起鼠标键。right=false 为左键。</summary>
     public static bool Click(bool right)
     {
+        if (TestHooks.Enabled && TestHooks.Click != null)
+            return TestHooks.Click(right);
         uint down = right ? NativeMethods.MOUSEEVENTF_RIGHTDOWN : NativeMethods.MOUSEEVENTF_LEFTDOWN;
         uint up = right ? NativeMethods.MOUSEEVENTF_RIGHTUP : NativeMethods.MOUSEEVENTF_LEFTUP;
         bool ok = SendMouse(down);
@@ -180,12 +184,18 @@ internal static class NativeInput
     /// <summary>按下并抬起一个键。</summary>
     public static bool Key(ushort vk)
     {
+        if (TestHooks.Enabled && TestHooks.Key != null)
+            return TestHooks.Key(vk);
         bool ok = SendKey(vk, 0);
         Thread.Sleep(45);
         return SendKey(vk, NativeMethods.KEYEVENTF_KEYUP) && ok;
     }
 
     /// <summary>按主键盘数字键（'0'~'9'）。</summary>
-    public static bool Digit(char digit) =>
-        digit is >= '0' and <= '9' && Key((ushort)(NativeMethods.VK_0 + (digit - '0')));
+    public static bool Digit(char digit)
+    {
+        if (TestHooks.Enabled && TestHooks.Digit != null)
+            return TestHooks.Digit(digit);
+        return digit is >= '0' and <= '9' && Key((ushort)(NativeMethods.VK_0 + (digit - '0')));
+    }
 }

@@ -5,7 +5,8 @@ namespace DnfAutoUp;
 
 /// <summary>
 /// 运行日志：在 EXE 同目录 auto-up-logs 下按启动时间建 txt（如 2026-12-2-0-11.txt）。
-/// 首行是设备/环境摘要，之后每行含毫秒时间、步骤、轮次、状态、装备进度、等级与耗时。
+/// 首行是设备/环境摘要，之后每行含时间、步骤、轮次、状态、装备进度与等级。
+/// 文件名即启动时间；结束时在末尾另写一行结束时间。
 /// 与同一目录下的 Logger（error.log，排错用）相互独立。
 /// </summary>
 internal static class RunLogger
@@ -18,7 +19,6 @@ internal static class RunLogger
     private static string _runStatus = "未启动";
     private static string _step = "-";
     private static int _round, _index, _total, _level, _target;
-    private static DateTime _startedAt = DateTime.Now;
     private static DateTime _lastWriteAt = DateTime.Now;
 
     /// <summary>日志目录：EXE 同目录 auto-up-logs（无写权限时随 DataDir 回退）。</summary>
@@ -52,8 +52,7 @@ internal static class RunLogger
                 _round = 0;
                 _state = "开始运行";
                 _runStatus = "运行中";
-                _startedAt = DateTime.Now;
-                _lastWriteAt = _startedAt;
+                _lastWriteAt = DateTime.Now;
 
                 string env;
                 try { env = RuntimeInfo.Line(); }
@@ -97,6 +96,24 @@ internal static class RunLogger
     {
         _runStatus = success ? "已完成" : "已停止";
         Write(success ? "完成" : "结束", message);
+        WriteEndMark();
+    }
+
+    /// <summary>运行日志末尾记结束时间。启动时间在文件名里，中间行不再写已运行时长。</summary>
+    private static void WriteEndMark()
+    {
+        string? path = _path;
+        if (path == null) return;
+        try
+        {
+            lock (Sync)
+            {
+                string line = "已结束，当前时间 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                    + Environment.NewLine;
+                File.AppendAllText(path, line, Encoding.UTF8);
+            }
+        }
+        catch { /* 日志失败不能影响主流程 */ }
     }
 
     private static void Write(string action, string detail)
@@ -119,9 +136,6 @@ internal static class RunLogger
                 sb.Append(" | 距上条=")
                   .Append((now - _lastWriteAt).TotalMilliseconds.ToString("F0", CultureInfo.InvariantCulture))
                   .Append("ms");
-                sb.Append(" | 已运行=")
-                  .Append((now - _startedAt).TotalSeconds.ToString("F1", CultureInfo.InvariantCulture))
-                  .Append("s");
                 sb.Append(" | ").Append(detail);
                 sb.Append(Environment.NewLine);
 

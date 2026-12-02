@@ -32,10 +32,13 @@ internal static class LevelReader
         }
     }
 
-    public static bool Available => Engine != null;
+    public static bool Available =>
+        TestHooks.Enabled ? TestHooks.OcrAvailable : Engine != null;
 
     public static async Task<int?> ReadAsync(Bitmap region)
     {
+        if (TestHooks.Enabled && TestHooks.ReadLevel != null)
+            return await TestHooks.ReadLevel(region);
         string? text = await RecognizeAsync(region);
         if (text == null) return null;
         var parsed = Parse(text);
@@ -46,6 +49,8 @@ internal static class LevelReader
     /// <summary>读取任意区域的原始 OCR 文本（公告栏用），失败返回 null。</summary>
     public static async Task<string?> ReadTextAsync(Bitmap region)
     {
+        if (TestHooks.Enabled && TestHooks.ReadText != null)
+            return await TestHooks.ReadText(region);
         string? text = await RecognizeAsync(region);
         if (text != null)
             Logger.Info($"公告 OCR 文本=\"{text.Replace("\r", "").Replace("\n", " ")}\"");

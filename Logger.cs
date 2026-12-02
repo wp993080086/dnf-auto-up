@@ -2,11 +2,12 @@ using System.Text;
 
 namespace DnfAutoUp;
 
-/// <summary>轻量诊断日志：写 auto-up-logs 目录下的 error.log，保留最近 200 行（首行环境摘要常驻）。</summary>
+/// <summary>轻量诊断日志：写 auto-up-logs 目录下的 error.log，保留最近 800 行（首行环境摘要常驻）。</summary>
 internal static class Logger
 {
-    private const int MaxEntries = 200;
+    private const int MaxEntries = 800;
     private static readonly object Sync = new();
+    private static int _sinceTrim;
 
     public static void Hook()
     {
@@ -45,16 +46,14 @@ internal static class Logger
             lock (Sync)
             {
                 Directory.CreateDirectory(AppPaths.LogDir);
-                int lines = File.Exists(AppPaths.LogPath)
-                    ? File.ReadAllLines(AppPaths.LogPath).Length : 0;
                 File.AppendAllText(AppPaths.LogPath, entry + Environment.NewLine);
-                if (lines + 1 > MaxEntries)
-                {
-                    var all = File.ReadAllLines(AppPaths.LogPath).ToList();
-                    // 首行环境摘要常驻，不被 200 行上限裁掉
-                    int keep = all.Count > 0 && all[0].Contains("[环境]") ? MaxEntries + 1 : MaxEntries;
+                if (++_sinceTrim < 40) return;
+                _sinceTrim = 0;
+                if (!File.Exists(AppPaths.LogPath)) return;
+                var all = File.ReadAllLines(AppPaths.LogPath).ToList();
+                int keep = all.Count > 0 && all[0].Contains("[环境]") ? MaxEntries + 1 : MaxEntries;
+                if (all.Count > keep)
                     File.WriteAllLines(AppPaths.LogPath, all.Skip(all.Count - keep));
-                }
             }
         }
         catch { /* 日志失败不能影响主流程 */ }
