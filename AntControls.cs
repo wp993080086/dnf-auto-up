@@ -180,21 +180,22 @@ internal static class AntStyle
         return font;
     }
 
-    public static readonly Color Primary = Color.FromArgb(22, 119, 255);       // #1677FF
-    public static readonly Color PrimaryHover = Color.FromArgb(64, 150, 255);  // #4096FF
-    public static readonly Color PrimaryBg = Color.FromArgb(230, 244, 255);    // #E6F4FF
+    // 主色取自图标：琥珀 #D08010 略压深，白字和浅底文字都看得清。悬停回到图标上的亮金色。
+    public static readonly Color Primary = Color.FromArgb(181, 110, 12);       // #B56E0C
+    public static readonly Color PrimaryHover = Color.FromArgb(208, 128, 16);  // #D08010
+    public static readonly Color PrimaryBg = Color.FromArgb(255, 243, 214);    // #FFF3D6
     public static readonly Color Danger = Color.FromArgb(255, 77, 79);         // #FF4D4F
     public static readonly Color DangerHover = Color.FromArgb(255, 120, 117);  // #FF7875
     public static readonly Color DangerBg = Color.FromArgb(255, 235, 235);
     public static readonly Color Border = Color.FromArgb(217, 217, 217);       // #D9D9D9
     public static readonly Color Split = Color.FromArgb(240, 240, 240);        // #F0F0F0
-    public static readonly Color SplitStrong = Color.FromArgb(196, 202, 211);
+    public static readonly Color SplitStrong = Color.FromArgb(214, 198, 180);
     public static readonly Color TextPri = Color.FromArgb(38, 38, 38);
     public static readonly Color TextSec = Color.FromArgb(89, 89, 89);
     public static readonly Color TextTertiary = Color.FromArgb(140, 140, 140);
     public static readonly Color TextDisabled = Color.FromArgb(191, 191, 191);
     public static readonly Color BgLayout = Color.FromArgb(245, 245, 245);
-    public static readonly Color Success = Color.FromArgb(19, 194, 194);       // #13C2C2
+    public static readonly Color Success = Color.FromArgb(61, 140, 74);        // #3D8C4A
 
     /// <summary>圆角矩形填充：中央矩形 + 四段小扇形（大 FillPath 在 WM_PRINT 下会形变）。</summary>
     public static void FillRounded(Graphics g, Color color, Rectangle r, int radius)
@@ -235,6 +236,9 @@ internal sealed class AntButton : Control
     public enum AntKind { Primary, Default, Text }
 
     public AntKind Kind { get; set; } = AntKind.Primary;
+
+    /// <summary>文字靠控件右缘绘制，用来和右上角版本号对齐。</summary>
+    public bool AlignRight { get; set; }
 
     private bool _danger;
     public bool Danger
@@ -301,8 +305,11 @@ internal sealed class AntButton : Control
             AntStyle.FillRounded(e.Graphics, bg, new Rectangle(0, 0, Width, Height), 6);
         if (border.HasValue)
             AntStyle.DrawRounded(e.Graphics, border.Value, new Rectangle(0, 0, Width - 1, Height - 1), 6);
-        TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(0, 0, Width, Height), text,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+            | (AlignRight
+                ? TextFormatFlags.Right | TextFormatFlags.NoPadding
+                : TextFormatFlags.HorizontalCenter);
+        TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(0, 0, Width, Height), text, flags);
     }
 }
 
@@ -354,7 +361,7 @@ internal sealed class HelpBadge : Control
     }
 }
 
-/// <summary>AntD 复选框：16px 圆角方框，选中蓝底白勾。</summary>
+/// <summary>AntD 复选框：16px 圆角方框，选中后主色底、白勾。</summary>
 internal sealed class AntCheckBox : Control
 {
     private bool _checked;
@@ -517,7 +524,7 @@ internal class AntInput : AntPanel
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         if (_focused)
-            AntStyle.DrawRounded(e.Graphics, Color.FromArgb(40, 22, 119, 255), rect, 6, 3f);
+            AntStyle.DrawRounded(e.Graphics, Color.FromArgb(56, 181, 110, 12), rect, 6, 3f);
         AntStyle.DrawRounded(e.Graphics, _focused ? AntStyle.Primary : AntStyle.Border, rect, 6);
     }
 }

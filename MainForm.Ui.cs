@@ -3,7 +3,8 @@ namespace DnfAutoUp;
 public partial class MainForm : Form
 {
     private const int WinW = 640;
-    private const int WinH = 510;
+    private const int WinH = 506;
+    private const int Edge = 16;
 
     private readonly Dictionary<string, TemplateRow> _templateRows = new(StringComparer.OrdinalIgnoreCase);
 
@@ -47,15 +48,17 @@ public partial class MainForm : Form
             ForeColor = AntStyle.TextPri,
             BackColor = Color.Transparent
         });
-        header.Controls.Add(new Label
+        string versionText = $"v{ConfigManager.AppVersion} · 鹏多多";
+        int versionW = TextWidth(versionText, FontSmall);
+        var version = new RightText
         {
-            Text = $"v{ConfigManager.AppVersion} · 鹏多多",
-            Location = new Point(WinW - 130, 20),
-            AutoSize = true,
+            Text = versionText,
+            Size = new Size(versionW, 18),
             Font = FontSmall,
-            ForeColor = AntStyle.TextTertiary,
-            BackColor = Color.Transparent
-        });
+            ForeColor = AntStyle.TextTertiary
+        };
+        header.Controls.Add(version);
+        version.Location = new Point(WinW - Edge - versionW, 16);
         Controls.Add(header);
 
         // ---------- 任务设置（去掉标题和描述，压缩高度） ----------
@@ -73,14 +76,26 @@ public partial class MainForm : Form
         task.Controls.Add(numEquip);
         task.Controls.Add(MakeLabel("件", 400, 12));
 
+        int logW = TextWidth("查看日志", FontSmall);
+        btnLogs = new AntButton
+        {
+            Kind = AntButton.AntKind.Text,
+            AlignRight = true,
+            Text = "查看日志",
+            Location = new Point(WinW - Edge - logW, 10),
+            Size = new Size(logW, 26),
+            Font = FontSmall
+        };
+        task.Controls.Add(btnLogs);
+
         // ---------- 识别模板 ----------
-        var tpl = Section(96, 226, "识别模板", "采集一次即可，之后自动使用");
+        var tpl = Section(96, 254, "识别模板", "采集一次即可，之后自动使用");
         Controls.Add(tpl);
         var tip = new ToolTip();
         for (int i = 0; i < TemplateKeys.All.Length; i++)
         {
             var (key, name, hint) = TemplateKeys.All[i];
-            int y = 40 + i * 22;
+            int y = 40 + i * 26;
 
             var help = new HelpBadge { Location = new Point(20, y + 1) };
             tip.SetToolTip(help, "查看采集示例图");
@@ -134,7 +149,7 @@ public partial class MainForm : Form
         }
 
         // ---------- 运行控制 ----------
-        var run = Section(322, 110, "运行控制", null);
+        var run = Section(350, 110, "运行控制", null);
         Controls.Add(run);
         btnStart = new AntButton
         {
@@ -155,6 +170,18 @@ public partial class MainForm : Form
         run.Controls.Add(btnStart);
         run.Controls.Add(btnStop);
 
+        lblHotkeyHint = new Label
+        {
+            Text = "按 F6 开始 / F7 停止，随时可暂停。",
+            Location = new Point(400, 12),
+            Size = new Size(WinW - Edge - 400, 22),
+            Font = FontSmall,
+            ForeColor = AntStyle.TextTertiary,
+            BackColor = Color.Transparent,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        run.Controls.Add(lblHotkeyHint);
+
         run.Controls.Add(MakeLabel("开始热键", 400, 44));
         cboStartHotkey = MakeHotkeySelect(new Point(474, 40));
         run.Controls.Add(cboStartHotkey);
@@ -174,43 +201,37 @@ public partial class MainForm : Form
         run.Controls.Add(lblState);
 
         // ---------- 状态 ----------
+        // 热键说明挪到开始热键上方后，这里仍会显示采集提示、运行进度和结束原因。
+        // 这些文案放到原来「查看日志」所在的右侧。
         var statusPanel = new AntPanel
         {
-            Location = new Point(0, 432),
-            Size = new Size(WinW, WinH - 432),
+            Location = new Point(0, 460),
+            Size = new Size(WinW, WinH - 460),
             BackColor = Color.Transparent
         };
-        statusPanel.Controls.Add(MakeLabel("运行状态", 20, 8, AntStyle.TextSec, bold: true));
+        statusPanel.Controls.Add(MakeLabel("运行状态", 20, 14, AntStyle.TextSec, bold: true));
         lblStatus = new Label
         {
-            Text = "采集下面几项后，点开始即可自动增幅。",
-            Location = new Point(20, 30),
-            Size = new Size(WinW - 40, 20),
+            Text = "先采集模板，再点开始。",
+            Location = new Point(108, 6),
+            Size = new Size(WinW - Edge - 108, 18),
             Font = FontSmall,
             ForeColor = AntStyle.TextTertiary,
-            BackColor = Color.Transparent
+            BackColor = Color.Transparent,
+            TextAlign = ContentAlignment.MiddleRight
         };
         lblDetail = new Label
         {
-            Text = "按 F6 开始 / F7 停止，随时可暂停。",
-            Location = new Point(20, 50),
-            Size = new Size(WinW - 40, 20),
+            Text = "",
+            Location = new Point(108, 26),
+            Size = new Size(WinW - Edge - 108, 18),
             Font = FontSmall,
             ForeColor = AntStyle.TextTertiary,
-            BackColor = Color.Transparent
+            BackColor = Color.Transparent,
+            TextAlign = ContentAlignment.MiddleRight
         };
         statusPanel.Controls.Add(lblStatus);
         statusPanel.Controls.Add(lblDetail);
-
-        btnLogs = new AntButton
-        {
-            Kind = AntButton.AntKind.Text,
-            Text = "查看日志",
-            Location = new Point(WinW - 108, 4),
-            Size = new Size(88, 26),
-            Font = FontSmall
-        };
-        statusPanel.Controls.Add(btnLogs);
         Controls.Add(statusPanel);
     }
 
@@ -232,6 +253,27 @@ public partial class MainForm : Form
             panel.Controls.Add(MakeLabel(hint, 20 + w + 12, 13, AntStyle.TextTertiary, size: 8f));
         }
         return panel;
+    }
+
+    private static int TextWidth(string text, Font font) =>
+        TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.NoPadding).Width;
+
+    /// <summary>文字贴着控件右缘画，和右对齐按钮用同一套测量。</summary>
+    private sealed class RightText : Control
+    {
+        public RightText()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+        }
     }
 
     private static Label MakeLabel(string text, int x, int y, Color? color = null,
@@ -257,14 +299,14 @@ public partial class MainForm : Form
         return sel;
     }
 
-    /// <summary>整窗背景渐变：顶部浅蓝到纯白，和参考项目一致。</summary>
+    /// <summary>整窗背景渐变：顶部浅金到纯白，贴近图标的奶油色。</summary>
     private static Bitmap BuildBackgroundGradient(Size size)
     {
         var bmp = new Bitmap(Math.Max(1, size.Width), Math.Max(1, size.Height));
         using var g = Graphics.FromImage(bmp);
         using var brush = new System.Drawing.Drawing2D.LinearGradientBrush(
             new Point(0, 0), new Point(0, Math.Max(1, size.Height / 2)),
-            Color.FromArgb(232, 242, 255), Color.White);
+            Color.FromArgb(255, 241, 214), Color.White);
         g.FillRectangle(brush, 0, 0, bmp.Width, Math.Max(1, size.Height / 2));
         g.FillRectangle(Brushes.White, 0, size.Height / 2, bmp.Width, bmp.Height - size.Height / 2);
         return bmp;
@@ -274,7 +316,7 @@ public partial class MainForm : Form
     {
         base.OnPaint(e);
         using var brush = new SolidBrush(AntStyle.Split);
-        foreach (int y in new[] { 48, 94, 320, 430 })
+        foreach (int y in new[] { 48, 94, 348, 458 })
             e.Graphics.FillRectangle(brush, 0, y, Width, 2);
     }
 }

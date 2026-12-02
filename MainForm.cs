@@ -15,7 +15,7 @@ public partial class MainForm : Form
     private AntNumber numTarget = null!, numEquip = null!;
     private AntButton btnStart = null!, btnStop = null!, btnLogs = null!;
     private AntSelect cboStartHotkey = null!, cboStopHotkey = null!;
-    private Label lblState = null!, lblStatus = null!, lblDetail = null!;
+    private Label lblState = null!, lblStatus = null!, lblDetail = null!, lblHotkeyHint = null!;
 
     private bool _loading = true;
     private bool _exiting;
@@ -87,8 +87,7 @@ public partial class MainForm : Form
         UpdateTemplateStatus();
         UpdateHotkeyAvailability();
         RefreshRunUi(false);
-        UpdateStatus("采集下面几项后，点开始即可自动增幅。",
-            "按 F6 开始 / F7 停止，随时可暂停。");
+        UpdateStatus("先采集模板，再点开始。");
     }
 
     private static void SelectHotkey(AntSelect sel, string key)
@@ -321,6 +320,7 @@ public partial class MainForm : Form
         btnStop.Danger = running;
         btnStart.Text = $"开始 · {_config.StartHotkey}";
         btnStop.Text = $"停止 · {_config.StopHotkey}";
+        lblHotkeyHint.Text = $"按 {_config.StartHotkey} 开始 / {_config.StopHotkey} 停止，随时可暂停。";
         numTarget.Enabled = numEquip.Enabled = !running;
         cboStartHotkey.Enabled = cboStopHotkey.Enabled = !running;
         foreach (var row in _templateRows.Values) row.Collect.Enabled = row.Clear.Enabled = !running;

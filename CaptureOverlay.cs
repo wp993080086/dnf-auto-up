@@ -132,7 +132,7 @@ internal sealed class CaptureOverlay : Form
             Math.Min(_start.X, _current.X), Math.Min(_start.Y, _current.Y),
             Math.Max(_start.X, _current.X), Math.Max(_start.Y, _current.Y));
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var fill = new SolidBrush(Color.FromArgb(80, 22, 119, 255)))
+        using (var fill = new SolidBrush(Color.FromArgb(70, 208, 140, 32)))
             g.FillRectangle(fill, r);
         using (var pen = new Pen(AntStyle.Primary, 2f) { DashStyle = DashStyle.Dash })
             g.DrawRectangle(pen, r);
