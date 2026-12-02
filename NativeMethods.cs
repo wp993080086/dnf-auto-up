@@ -111,7 +111,7 @@ internal static class NativeMethods
     }
 }
 
-/// <summary>通过 SendInput 注入鼠标移动与点击（与「键鼠工厂」同一套实现）。</summary>
+/// <summary>通过 SendInput 注入鼠标移动、点击和按键。</summary>
 internal static class NativeInput
 {
     private static readonly int InputSize = Marshal.SizeOf<NativeMethods.INPUT>();

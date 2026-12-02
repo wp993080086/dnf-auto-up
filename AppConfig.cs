@@ -16,7 +16,7 @@ internal static class Limits
     public const double ThresholdMax = 0.99;
     public const double ThresholdDefault = 0.85;
 
-    /// <summary>重置流程三次确定专用阈值：弹窗按钮状态与增幅确认略有差异，放宽避免卡住。</summary>
+    /// <summary>券确定和失败文字用的更宽阈值。券弹窗按钮和主界面按钮状态不完全一样。</summary>
     public const double ResetThresholdMin = 0.50;
     public const double ResetThresholdMax = 0.99;
     public const double ResetThresholdDefault = 0.70;
@@ -213,7 +213,7 @@ internal class AppConfig
     /// <summary>模板匹配置信度，越高越严格。</summary>
     public double MatchThreshold { get; set; } = Limits.ThresholdDefault;
 
-    /// <summary>重置流程三次确定专用阈值（比主阈值宽松，避免弹窗按钮状态差异导致卡住）。</summary>
+    /// <summary>券确定、失败文字用的更宽阈值（比主阈值宽松）。</summary>
     public double ResetMatchThreshold { get; set; } = Limits.ResetThresholdDefault;
 
     /// <summary>两次注入之间的间隔，避免游戏没跟上。</summary>
@@ -222,7 +222,7 @@ internal class AppConfig
     /// <summary>点「增幅」后等待二次确认弹窗的最长时间。</summary>
     public int ConfirmTimeoutMs { get; set; } = 3000;
 
-    /// <summary>确认后等待增幅结果的最长时间（结果约 5 秒，10 秒上限；提前出结果会立即返回）。</summary>
+    /// <summary>点确定后等待结果的最长时间。默认 20 秒；约 4 秒后等级或公告已经能判定时会提前结束。</summary>
     public int ResultTimeoutMs { get; set; } = Limits.ResultTimeoutDefault;
 
     /// <summary>每轮之间的等待。</summary>
@@ -255,10 +255,10 @@ internal class AppConfig
     /// <summary>增幅器的数字快捷栏键（主键盘 0~9）。</summary>
     public string AmplifierKey { get; set; } = "5";
 
-    /// <summary>重置流程中每次按键 / 弹窗之后的等待。</summary>
+    /// <summary>步骤之间的等待。用券、选装备、关弹窗都会用到。</summary>
     public int ResetStepDelayMs { get; set; } = 600;
 
-    /// <summary>重置流程中等某个弹窗出现的最长时间。</summary>
+    /// <summary>等券确定弹窗出现的最长时间。</summary>
     public int ResetTimeoutMs { get; set; } = 5000;
 
     public static AppConfig Default() => new();

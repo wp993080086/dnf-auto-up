@@ -163,7 +163,7 @@ internal static class SvgHelpIcon
     }
 }
 
-/// <summary>Ant Design v5 设计变量（常用色值 / 圆角 / 字体），与「键鼠工厂」保持同一套视觉。</summary>
+/// <summary>界面用色、圆角和字体。主色按程序图标的金色来。</summary>
 internal static class AntStyle
 {
     public const string FontName = "Microsoft YaHei UI";
