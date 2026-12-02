@@ -65,6 +65,9 @@ public sealed class FlowTests
         Assert.Equal(0, sim.Game.EscCount);
         Assert.False(sim.Game.SystemMenu);
         sim.Game.AssertOrder("key5", "click-select", "click-equip", "click-amplify", "click-confirm");
+        string log = File.ReadAllText(AppPaths.LogPath);
+        Assert.Contains("等级已变化", log);
+        Assert.DoesNotContain("失败文字检测 6/6", log);
     }
 
     [Fact]
@@ -141,6 +144,7 @@ public sealed class FlowTests
         Assert.DoesNotContain("key4", sim.Game.Actions);
         Assert.Equal(0, sim.Game.EscCount);
         Assert.False(sim.Game.SystemMenu);
+        Assert.Contains("失败文字检测 6/6", File.ReadAllText(AppPaths.LogPath));
     }
 
     [Fact]
@@ -174,7 +178,7 @@ public sealed class FlowTests
     }
 }
 
-/// <summary>按 FLOW.md 搭的假界面。模板是可重复的色块，匹配走真实的 TemplateMatcher。</summary>
+/// <summary>按 docs/flow.md 搭的假界面。模板是可重复的色块，匹配走真实的 TemplateMatcher。</summary>
 public sealed class Sim : IDisposable
 {
     public FakeGame Game { get; }

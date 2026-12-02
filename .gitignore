@@ -9,3 +9,4 @@ templates/
 config.json
 error.log
 .workbuddy/
+.history

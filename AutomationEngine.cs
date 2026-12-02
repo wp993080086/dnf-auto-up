@@ -11,12 +11,11 @@ namespace DnfAutoUp;
 /// </summary>
 internal sealed class AutomationEngine
 {
-    // 点确定后先纯等待这么久（增幅动画期），之后才开始检测失败文字/公告栏。
-    // 5 秒：动画期界面数字还没刷新，太早判会拿到旧数据。
+    // 点确定后先纯等待这么久（增幅动画期）。动画里数字还没刷新，这期间的 OCR 不拿来判定。
     private const int ResultGraceMs = 5000;
 
-    // 动画结束后检测「增幅失败」文字的次数与间隔：5 秒后每 500ms 一次，共 6 次（到 8 秒）。
-    // 失败文字只闪现约 2 秒，单次检测容易错过，连续 6 次提高捕获率。
+    // 失败文字只闪现约 2 秒。等级和公告都还没更新时，每 500ms 看一次，最多 6 次。
+    // 成功不会干等这 6 次：5 秒后等级变了，或公告已是本次成功，立刻结束。
     private const int MaxFailChecks = 6;
     private const int FailCheckIntervalMs = 500;
 
@@ -84,6 +83,7 @@ internal sealed class AutomationEngine
         public DateTime? LevelWaitSince;
         public DateTime? LastNoticeRead;
         public DateTime? AmplificationStartedAt; // 点「确定」的时刻：等 ResultGraceMs 后才采集等级
+        public bool ResultOcrFresh;              // 已丢掉动画期的等级读数，之后的连续两次才算数
         public int FailChecksDone;               // 本轮已检测「增幅失败」文字的次数
         public DateTime LastFailCheckAt;         // 上次检测失败文字的时刻
         public DateTime LastProgressAt;          // 上次有效推进（点击/按键/状态切换）时刻，看门狗用
@@ -223,6 +223,7 @@ internal sealed class AutomationEngine
             ctx.LevelWaitSince = null;
             ctx.CooldownUntil = DateTime.MinValue;
             ctx.FailChecksDone = 0;
+            ctx.ResultOcrFresh = false;
             ctx.LastProgressAt = Now;
             return;
         }
@@ -438,6 +439,7 @@ internal sealed class AutomationEngine
                 ctx.ConfirmClicked = true;
                 ctx.AmplificationStartedAt = Now;
                 ctx.FailChecksDone = 0;
+                ctx.ResultOcrFresh = false;
                 ctx.LastFailCheckAt = DateTime.MinValue;
                 ctx.ResultDeadline = Now.AddMilliseconds(cfg.ResultTimeoutMs);
                 State?.Invoke("点「确定」继续增幅");
@@ -462,15 +464,42 @@ internal sealed class AutomationEngine
             if (ctx.AmplificationStartedAt == null) ctx.AmplificationStartedAt = Now;
             double waited = (Now - ctx.AmplificationStartedAt.Value).TotalMilliseconds;
 
-            // 1) 动画期纯等待：界面数字/公告都还没刷新，此时判任何结果都会拿到旧数据。
+            // 动画期纯等待。这期间的等级读数留在 PendingLevel 里，过了 5 秒先清掉再采信。
                 if (waited < ResultGraceMs)
                 {
                     State?.Invoke("增幅中，等待动画完成…");
                     return;
                 }
 
-                // 2) 动画结束后，每 500ms 检测一次「增幅失败」文字，共 6 次（到 8 秒）。
-                //    失败文字只闪现约 2 秒，单次容易错过；连续多次检测命中率远高于读公告栏。
+                if (!ctx.ResultOcrFresh)
+                {
+                    ctx.ResultOcrFresh = true;
+                    ctx.PendingLevel = null;
+                    ctx.PendingCount = 0;
+                    level = await ReadStableLevelAsync(cfg, ctx, screen, v, levelAnchor);
+                }
+
+                // 等级已经相对基准变了就结束。成功不用再把失败文字的 6 次轮询走完。
+                // 这里的 level 必须是 5 秒之后连续两次相同的读数。
+                if (level != null && level.Value != ctx.LevelBefore)
+                {
+                    Logger.Info($"等级已变化 +{ctx.LevelBefore}→+{level.Value}，不再等待失败文字");
+                    await ApplyResultAsync(cfg, ctx, level.Value > ctx.LevelBefore,
+                        level.Value, "等级判定", token);
+                    return;
+                }
+
+                // 公告先出「成功」也可以结束。失败不在这里收，掉级级数要以等级为准，
+                // 公告失败只能估计掉 1 级，用早了会把该去用券的装备误判成还能继续增幅。
+                bool? notice = await ReadNoticeVerdictAsync(cfg, ctx, v);
+                if (notice == true)
+                {
+                    Logger.Info("公告栏已是本次成功，不再等待失败文字");
+                    await ApplyResultAsync(cfg, ctx, true, ctx.LevelBefore + 1, "公告栏", token);
+                    return;
+                }
+
+                // 等级和公告都还没有：失败文字只闪大约 2 秒，每 500ms 看一次，最多 6 次。
                 if (ctx.FailChecksDone < MaxFailChecks)
                 {
                     if (Now - ctx.LastFailCheckAt >= TimeSpan.FromMilliseconds(FailCheckIntervalMs))
@@ -493,12 +522,9 @@ internal sealed class AutomationEngine
                             }
                             else
                             {
-                                if (realNow.HasValue)
-                                {
-                                    ctx.LastLevel = realNow.Value;
-                                    ctx.PendingLevel = realNow.Value;
-                                    ctx.PendingCount = 2;
-                                }
+                                ctx.LastLevel = realNow.Value;
+                                ctx.PendingLevel = realNow.Value;
+                                ctx.PendingCount = 2;
                                 bool success = realNow.Value > ctx.LevelBefore;
                                 await ApplyResultAsync(cfg, ctx, success, realNow.Value, "失败文字", token);
                                 return;
@@ -509,22 +535,12 @@ internal sealed class AutomationEngine
                     return;
                 }
 
-                // 3) 6 次检测都没命中失败文字：用公告栏最后一行兜底。此时已过 8 秒，
-                //    公告栏基本刷新出本次结果，配合「预期 +N」校验可排除旧公告。
-                bool? notice = await ReadNoticeVerdictAsync(cfg, ctx, v);
-                if (notice.HasValue)
+                // 6 次都没命中，公告若已明确是失败，按估计掉级收尾。
+                if (notice == false)
                 {
-                    await ApplyResultAsync(cfg, ctx, notice.Value,
-                        notice.Value ? ctx.LevelBefore + 1 : Math.Max(0, ctx.LevelBefore - cfg.FailDropEstimate),
+                    await ApplyResultAsync(cfg, ctx, false,
+                        Math.Max(0, ctx.LevelBefore - cfg.FailDropEstimate),
                         "公告栏兜底", token);
-                    return;
-                }
-
-                // 4) 公告栏也读不到时，等级变化作为最后兜底信号。
-                if (level != null && level.Value != ctx.LevelBefore)
-                {
-                    await ApplyResultAsync(cfg, ctx, level.Value > ctx.LevelBefore,
-                        level.Value, "等级判定", token);
                     return;
                 }
                 if (Now >= ctx.ResultDeadline)
@@ -604,6 +620,7 @@ internal sealed class AutomationEngine
             ctx.AmplificationStartedAt = null;
             ctx.ConfirmWaitUntil = Now.AddMilliseconds(cfg.ConfirmTimeoutMs);
             ctx.FailChecksDone = 0;
+            ctx.ResultOcrFresh = false;
             ctx.CouponEscSent = false;
             State?.Invoke($"当前 +{level.Value}，点增幅");
             await ClickMatchAsync(amplifyMatch.Value, cfg, v, ctx, token);
